@@ -1,8 +1,9 @@
 """The HTTP and data layer: :class:`RnalClient`.
 
 Turismo de Portugal publishes the national registries of short-term rental
-units (Alojamento Local, RNAL) and of tourist establishments (RNET) as
-layers of an ArcGIS map server. This client asks the layers' ``query``
+units (Alojamento Local, RNAL) and of tourist establishments (RNET), and the
+projects and prior information requests of tourist establishments it gave a
+favourable opinion on, as layers of an ArcGIS map server. This client asks the layers' ``query``
 endpoint for records, counts and grouped totals, and returns typed frames.
 """
 
@@ -68,7 +69,7 @@ _SKIPPED = frozenset({"esriFieldTypeGeometry"})
 # The published position: "37,0657 ; -7,8270" (decimal commas).
 _LATLONG = "LatLong"
 
-# The most pages read in one call: far more than either registry needs.
+# The most pages read in one call: far more than any registry needs.
 _MAX_PAGES = 1_000
 
 
@@ -225,9 +226,12 @@ def _query_where(
 class RnalClient(BaseClient):
     """Client for Turismo de Portugal's registries of tourist accommodation.
 
-    Two registries are served (``registry``): ``al``, the Registo Nacional
-    de Alojamento Local, short-term rental units; and ``et``, the tourist
-    establishments open today (hotels and the like). See their fields with
+    Four registries are served (``registry``): ``al``, the Registo Nacional
+    de Alojamento Local, short-term rental units; ``et``, the tourist
+    establishments open today (hotels and the like); ``projects``, the
+    projects of new or altered tourist establishments with a favourable
+    opinion from Turismo de Portugal; and ``pip``, prior information
+    requests with a favourable opinion. See their fields with
     :meth:`fields`.
 
     The client keeps to :data:`RATE_LIMIT`, one request a second. Answers
@@ -355,7 +359,7 @@ class RnalClient(BaseClient):
         """Describe a registry's fields.
 
         Args:
-            registry: ``al`` (default) or ``et``.
+            registry: ``al`` (default), ``et``, ``projects`` or ``pip``.
 
         Returns:
             One row per field: ``field`` (the name to filter and group on),
@@ -398,7 +402,7 @@ class RnalClient(BaseClient):
 
         Args:
             filters: See :meth:`records`.
-            registry: ``al`` (default) or ``et``.
+            registry: ``al`` (default), ``et``, ``projects`` or ``pip``.
             start: See :meth:`records`.
             end: See :meth:`records`.
             where: See :meth:`records`.
@@ -469,11 +473,12 @@ class RnalClient(BaseClient):
                 server without regard to case: ``{"Concelho": "Lisboa"}``,
                 ``{"Modalidade": ["Moradia", "Apartamento"]}``. Field names
                 are those of :meth:`fields`; coded fields take the code.
-            registry: ``al`` (default) or ``et``.
+            registry: ``al`` (default), ``et``, ``projects`` or ``pip``.
             start: The first day kept (``2024``, ``2024-Q2``, ``2024-06``,
                 ``2024-06-15`` or a ``date``), on the registration date
-                (``DataRegisto``, AL) or the opening date
-                (``DataTituloValAbert``, ET).
+                (``DataRegisto``, AL), the opening date
+                (``DataTituloValAbert``, ET) or the date of the decision
+                (``DataDespachoSuperior``, projects and prior requests).
             end: The last day kept; a period is kept whole.
             where: A further condition in ArcGIS SQL, added with ``AND``
                 (``"NrUtentes >= 10"``).
@@ -558,6 +563,26 @@ class RnalClient(BaseClient):
         """
         return self.records(filters, **options, registry="et", as_polars=False)
 
+    def projects(
+        self, filters: dict[str, object] | None = None, **options: Any
+    ) -> pd.DataFrame:
+        """Fetch hotel projects: :meth:`records` with ``registry="projects"``.
+
+        Projects of new tourist establishments, or of alterations to
+        existing ones (``AlteracoesETClass``), that Turismo de Portugal gave
+        a favourable opinion on, dated by the decision
+        (``DataDespachoSuperior``).
+
+        Args:
+            filters: See :meth:`records`.
+            **options: Any other keyword option of :meth:`records` but
+                ``registry`` and ``as_polars``.
+
+        Returns:
+            One row per project.
+        """
+        return self.records(filters, **options, registry="projects", as_polars=False)
+
     def counts(
         self,
         by: str | Sequence[str],
@@ -577,7 +602,7 @@ class RnalClient(BaseClient):
             by: The field or fields to group by (``"Concelho"``,
                 ``["NUTSII", "Modalidade"]``, ``"Concelho,Modalidade"``).
             filters: See :meth:`records`.
-            registry: ``al`` (default) or ``et``.
+            registry: ``al`` (default), ``et``, ``projects`` or ``pip``.
             start: See :meth:`records`.
             end: See :meth:`records`.
             where: See :meth:`records`.
@@ -585,8 +610,9 @@ class RnalClient(BaseClient):
         Returns:
             One row per group, sorted by the group fields: the group fields,
             ``records`` (the count) and the summed capacity: ``NrUtentes``
-            (guests, AL) or ``NrUnidAloj`` and ``NrCamasFixas`` (units and
-            beds, ET), all ``Int64``.
+            (guests, AL), ``NrUnidAloj`` and ``NrCamasFixas`` (units and
+            beds, ET), or ``NovasUnidAloj`` and ``NovasCamas`` (new units
+            and beds, projects and prior requests), all ``Int64``.
 
         Raises:
             ValueError: If no field is given to group by.

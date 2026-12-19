@@ -30,6 +30,8 @@ pytest_plugins = ["wrapkit.testing"]
 BASE = "https://geo.turismodeportugal.pt/server/rest/services/TDP"
 AL = f"{BASE}/OpenData_AL/MapServer/6"
 ET = f"{BASE}/OpenData_ETExistentes/MapServer/0"
+PROJECTS = f"{BASE}/OpenData_ET_PF/MapServer/1"
+PIP = f"{BASE}/OpenData_ET_PIP_PF/MapServer/2"
 
 # 2024-01-01T00:00:00Z in milliseconds since 1970.
 JAN_2024 = 1_704_067_200_000

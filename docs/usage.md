@@ -32,6 +32,13 @@ with RnalClient() as client:
     # Every five-star hotel.
     hotels = client.establishments({"TipologiaET": "Hotel", "Categoria": "5"})
 
+    # The hotel pipeline: new units and beds approved since 2024 by region,
+    # and the projects of new hotels (not alterations).
+    pipeline = client.counts("NUTSII", registry="projects", start="2024")
+    new_hotels = client.projects(
+        {"TipologiaET": "Hotel", "AlteracoesETClass": "Não"}, start="2024"
+    )
+
     # Any condition in ArcGIS SQL.
     large = client.units(where="NrUtentes >= 20")
 ```
@@ -45,8 +52,10 @@ lists. `where` adds any further condition in ArcGIS SQL.
 
 **`start` and `end`** take a day (`"2024-06-15"`, a `date`) or a period
 (`"2024"`, `"2024-Q2"`, `"2024-06"`); a period given as `end` is kept whole.
-They select on the registration date (`DataRegisto`) in the AL registry and
-on the opening date (`DataTituloValAbert`) in the ET registry.
+They select on the registration date (`DataRegisto`) in the AL registry,
+on the opening date (`DataTituloValAbert`) in the ET registry and on the
+date of the decision (`DataDespachoSuperior`) for projects and prior
+requests; records without that date are left out.
 
 ## Output
 
@@ -65,7 +74,8 @@ fields in the server's order with the server's names:
 
 `counts` returns one row per group: the group fields, `records`, and the
 summed capacity, `NrUtentes` (guests) for AL, `NrUnidAloj` (units) and
-`NrCamasFixas` (fixed beds) for ET.
+`NrCamasFixas` (fixed beds) for ET, and `NovasUnidAloj` and `NovasCamas`
+(the units and beds a project adds) for projects and prior requests.
 
 As published on 19 December 2026:
 
@@ -76,6 +86,17 @@ As published on 19 December 2026:
   code list does not name.
 - The ET registry lists the establishments open now; closed ones are not
   in it, so it gives no history of closures.
+- In `projects` and `pip`, `NrUnidAloj` and `NrCamasFixas` are the
+  establishment's units and beds once the project is done, and
+  `NovasUnidAloj` and `NovasCamas` what the project adds. For a new
+  establishment (`AlteracoesETClass` `Não`) the two are nearly always
+  equal; for an alteration of an existing one (`Sim`, 124 projects) the
+  new figures are the change, sometimes negative.
+- The `projects` layer holds projects decided since 2006 (94 in 2009
+  alone): it is a record of favourable opinions, not a list of projects
+  still to be built, and a favourable opinion does not mean the hotel was
+  built. `NrRNET` is often empty or `-`; 14
+  projects have no decision date.
 
 ### Requests per call
 
@@ -119,6 +140,7 @@ rnal count --filters "Concelho=Lisboa" --start 2024 --end 2024
 # Totals by group, computed on the server
 rnal counts Concelho --filters "NUTSII=Algarve"
 rnal --registry et counts "NUTSII,Categoria" --filters "TipologiaET=Hotel"
+rnal --registry projects counts NUTSII --start 2024
 
 # Records to stdout as CSV (values of a field joined by |, fields by ;)
 rnal records --filters "Concelho=Porto;Modalidade=Apartamento|Moradia" --start 2025

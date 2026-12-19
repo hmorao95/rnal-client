@@ -20,6 +20,7 @@ Examples:
 
         rnal counts Concelho --filters "Distrito=Faro"
         rnal --registry et counts "NUTSII,TipologiaET"
+        rnal --registry projects counts NUTSII --start 2024
 
     Records to stdout, or to a CSV / Excel / Parquet / JSON file::
 
@@ -103,8 +104,10 @@ class RnalCLI:
         """Capture options shared by every subcommand and set up logging.
 
         Args:
-            registry: ``al`` (default): Alojamento Local units; or ``et``:
-                tourist establishments.
+            registry: ``al`` (default): Alojamento Local units; ``et``:
+                tourist establishments; ``projects``: projects of tourist
+                establishments with a favourable opinion; ``pip``: prior
+                information requests with a favourable opinion.
             log_level: Console log threshold: ``DEBUG``, ``INFO``, ``WARNING``
                 (default, quiet) or ``ERROR``. Log lines go to stderr, so
                 command output on stdout stays clean.

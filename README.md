@@ -26,17 +26,26 @@ map server (`https://geo.turismodeportugal.pt/server/rest/services/TDP`):
   the tourist establishments open today (hotels, apartment hotels, tourist
   apartments and villages, rural and country houses, campsites...), 5,726
   on 19 December 2026, with type, star rating, rooms, beds, owner and
-  operator, facilities and opening date.
+  operator, facilities and opening date;
+- **`projects`**, the projects of tourist establishments with a favourable
+  opinion from Turismo de Portugal: the pipeline of new hotels and of
+  alterations to existing ones, 1,515 on 19 December 2026, decided from
+  2006 to December 2026, with type, star rating, total and new units and
+  beds, address and position;
+- **`pip`**, prior information requests (pedidos de informação prévia)
+  for tourist establishments with a favourable opinion, an earlier stage
+  of the same pipeline, 157 on 19 December 2026, decided from 2015.
 
 This wrapper:
 
 - Describes each registry's fields and their codes (`fields`).
 - Counts records (`count`) and computes grouped totals on the server
-  (`counts`: records and guests, or units and beds, by municipality, parish,
-  type... in one request).
-- Fetches records (`records`, `units`, `establishments`) filtered by field
-  values, by registration (AL) or opening (ET) date and by any ArcGIS SQL
-  condition, page by page.
+  (`counts`: records and guests, units and beds, or new units and beds, by
+  municipality, parish, type... in one request).
+- Fetches records (`records`, `units`, `establishments`, `projects`)
+  filtered by field values, by registration (AL), opening (ET) or decision
+  (projects, prior requests) date and by any ArcGIS SQL condition, page by
+  page.
 - Returns typed pandas (or polars) frames: whole numbers as `Int64`, dates
   as datetimes, text trimmed, and the published position also as
   `latitude` and `longitude`.
@@ -92,6 +101,13 @@ with RnalClient() as client:
     # Every five-star hotel.
     hotels = client.establishments({"TipologiaET": "Hotel", "Categoria": "5"})
 
+    # The hotel pipeline: new units and beds approved since 2024 by region,
+    # and the projects of new hotels (not alterations).
+    pipeline = client.counts("NUTSII", registry="projects", start="2024")
+    new_hotels = client.projects(
+        {"TipologiaET": "Hotel", "AlteracoesETClass": "Não"}, start="2024"
+    )
+
     # Any condition in ArcGIS SQL.
     large = client.units(where="NrUtentes >= 20")
 ```
@@ -105,8 +121,10 @@ lists. `where` adds any further condition in ArcGIS SQL.
 
 **`start` and `end`** take a day (`"2024-06-15"`, a `date`) or a period
 (`"2024"`, `"2024-Q2"`, `"2024-06"`); a period given as `end` is kept whole.
-They select on the registration date (`DataRegisto`) in the AL registry and
-on the opening date (`DataTituloValAbert`) in the ET registry.
+They select on the registration date (`DataRegisto`) in the AL registry,
+on the opening date (`DataTituloValAbert`) in the ET registry and on the
+date of the decision (`DataDespachoSuperior`) for projects and prior
+requests; records without that date are left out.
 
 ## Output
 
@@ -125,7 +143,8 @@ fields in the server's order with the server's names:
 
 `counts` returns one row per group: the group fields, `records`, and the
 summed capacity, `NrUtentes` (guests) for AL, `NrUnidAloj` (units) and
-`NrCamasFixas` (fixed beds) for ET.
+`NrCamasFixas` (fixed beds) for ET, and `NovasUnidAloj` and `NovasCamas`
+(the units and beds a project adds) for projects and prior requests.
 
 As published on 19 December 2026:
 
@@ -136,6 +155,17 @@ As published on 19 December 2026:
   code list does not name.
 - The ET registry lists the establishments open now; closed ones are not
   in it, so it gives no history of closures.
+- In `projects` and `pip`, `NrUnidAloj` and `NrCamasFixas` are the
+  establishment's units and beds once the project is done, and
+  `NovasUnidAloj` and `NovasCamas` what the project adds. For a new
+  establishment (`AlteracoesETClass` `Não`) the two are nearly always
+  equal; for an alteration of an existing one (`Sim`, 124 projects) the
+  new figures are the change, sometimes negative.
+- The `projects` layer holds projects decided since 2006 (94 in 2009
+  alone): it is a record of favourable opinions, not a list of projects
+  still to be built, and a favourable opinion does not mean the hotel was
+  built. `NrRNET` is often empty or `-`; 14
+  projects have no decision date.
 
 ### Requests per call
 
@@ -179,6 +209,7 @@ rnal count --filters "Concelho=Lisboa" --start 2024 --end 2024
 # Totals by group, computed on the server
 rnal counts Concelho --filters "NUTSII=Algarve"
 rnal --registry et counts "NUTSII,Categoria" --filters "TipologiaET=Hotel"
+rnal --registry projects counts NUTSII --start 2024
 
 # Records to stdout as CSV (values of a field joined by |, fields by ;)
 rnal records --filters "Concelho=Porto;Modalidade=Apartamento|Moradia" --start 2025
@@ -278,8 +309,11 @@ The MIT License covers this code only, not the data. The registries are
 published by Turismo de Portugal, I.P. under the
 [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
 licence: so say its open data portal (`dadosabertos.turismodeportugal.pt`)
-and its records on dados.gov.pt ("Estabelecimentos de Alojamento Local" and
-"Empreendimentos Turísticos Existentes"), read on 19 December 2026.
+and its records on dados.gov.pt ("Estabelecimentos de Alojamento Local",
+"Empreendimentos Turísticos Existentes", "Projetos de Empreendimentos
+Turísticos com Parecer Favorável do TdP" and "Pedidos de Informação Prévia
+de Empreendimentos Turísticos com Parecer Favorável do TdP"), read on 19
+December 2026.
 
 CC BY 4.0 lets you share and adapt the data, also commercially, if you
 credit the source, link the licence and say whether you changed the data.

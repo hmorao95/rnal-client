@@ -9,8 +9,11 @@ may find it useful too.
 wrapper for Portugal's national registries of tourist accommodation,
 published by Turismo de Portugal as open data on its ArcGIS map server
 (`https://geo.turismodeportugal.pt/server/rest/services/TDP`): the Registo
-Nacional de Alojamento Local (RNAL, registry `al`) and the tourist
-establishments open today from the RNET (registry `et`). It describes the
+Nacional de Alojamento Local (RNAL, registry `al`), the tourist
+establishments open today from the RNET (registry `et`), and the projects
+(`projects`) and prior information requests (`pip`) of tourist
+establishments with a favourable opinion from Turismo de Portugal. It
+describes the
 fields, counts records and computes grouped totals on the server, and
 fetches records as typed pandas or polars frames, with file export, an
 opt-in on-disk cache and a python-fire CLI.
@@ -19,12 +22,12 @@ Layout:
 
 - `src/rnal/`: the package.
   - `client.py`: `RnalClient`, the whole HTTP and data layer (`fields`,
-    `count`, `counts`, `records`, `units`, `establishments`, `to_file`),
-    built on wrapkit's `BaseClient`, which owns the session (`close`,
-    `with`), the User-Agent, the base URL, the timeout, the retries, the
-    disk cache and the throttle. Also the paging, the typing by field
+    `count`, `counts`, `records`, `units`, `establishments`, `projects`,
+    `to_file`), built on wrapkit's `BaseClient`, which owns the session
+    (`close`, `with`), the User-Agent, the base URL, the timeout, the
+    retries, the disk cache and the throttle. Also the paging, the typing by field
     definitions (`_typed`) and the date bounds.
-  - `registries.py`: the frozen dataclass `Registry`, the two registries
+  - `registries.py`: the frozen dataclass `Registry`, the four registries
     (`REGISTRIES`), `registry_of`, and the building of `where` clauses
     (`sql_text`, `where_clause`).
   - `exceptions.py`: `RnalError` and its subclasses.
@@ -101,7 +104,7 @@ uv lock --check
 
 `uv run pytest` also enforces test coverage >= 95% (`fail_under` in
 `[tool.coverage.report]`) and deselects the live test (`-m 'not live'` in
-`addopts`; run it with `uv run pytest -m live --no-cov`, three requests, a few
+`addopts`; run it with `uv run pytest -m live --no-cov`, five requests, a few
 seconds). The docs build runs in its own workflow
 (`.github/workflows/docs.yml`). `docs/usage.md` mirrors the README from
 "Usage" to "Errors": keep them in step when a feature changes.
@@ -119,7 +122,7 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 
 ## The map server, as found
 
-Checked live on 19 December 2026 (both layers' descriptions, counts,
+Checked live on 19 December 2026 (the four layers' descriptions, counts,
 grouped statistics, where clauses, every page of the AL layer).
 
 ### Limits and terms
@@ -137,8 +140,11 @@ grouped statistics, where clauses, every page of the AL layer).
 - **Licence:** CC BY 4.0. The ArcGIS item of the AL layer
   (`4e62eb1977564991bd01e61d7aa8266f`, `licenseInfo` "CC by 4.0") and the
   dados.gov.pt records of Turismo de Portugal ("Estabelecimentos de
-  Alojamento Local", "Empreendimentos Turísticos Existentes", both `cc-by`)
-  say so. The README asks for credit and says what the client changes.
+  Alojamento Local", "Empreendimentos Turísticos Existentes", "Projetos de
+  Empreendimentos Turísticos com Parecer Favorável do TdP", "Pedidos de
+  Informação Prévia de Empreendimentos Turísticos com Parecer Favorável do
+  TdP", all `cc-by`) say so. The README asks for credit and says what the
+  client changes.
 - **Personal data:** AL records name the unit (`Denominacao`, sometimes a
   person's name) and give its street address and position; ET records name
   owner and operator companies and give e-mail addresses and websites. The
@@ -169,6 +175,19 @@ grouped statistics, where clauses, every page of the AL layer).
   campers, facilities (`CampoGolfe`, `SPA`, `SalasReunioes`...),
   `DataTituloValAbert` (a date, though labelled "Ano de abertura"),
   `Website`, `Email`, and the same address and area fields as AL.
+- **Projects** (`registry="projects"`): `OpenData_ET_PF/MapServer/1`
+  ("Projetos de ET com Parecer Favorável do TdP"), 1,515 records, polygon
+  geometry, not asked for; **prior requests** (`registry="pip"`):
+  `OpenData_ET_PIP_PF/MapServer/2`, 157 records, the same fields. Fields:
+  the ET ones without owner, operator, e-mail or website, plus
+  `AlteracoesETClass` (`Sim`/`Não`/`Buffer`: an alteration of an existing
+  establishment), `NovasUnidAloj` and `NovasCamas` (units and beds the
+  project adds; negative for some alterations), `DataDespachoSuperior`
+  (the decision, at midnight UTC; 2006-03-28 to 2026-12-14 for projects,
+  from 2015 for prior requests; 14 projects without one), `IntegraCT` and
+  `DesignacaoCT` (a tourist complex). `NrRNET` is often null or `-`. The
+  layer holds decisions back to 2006 (94 projects decided in 2009), so it
+  is a record of favourable opinions, not of projects still to be built.
 - Each layer's description is at `{layer}?f=json` (`fields` with types,
   aliases and coded-value domains; `maxRecordCount` 200,000; pagination,
   statistics and `orderByFields` supported; standardized SQL).

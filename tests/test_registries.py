@@ -13,7 +13,10 @@ def test_registry_of():
     """Registries are found by short name, case ignored."""
     assert registry_of(" ET ") is REGISTRIES["et"]
     assert registry_of("al").date_field == "DataRegisto"
-    with pytest.raises(ValueError, match="'al' or 'et'"):
+    assert registry_of("Projects").layer == "OpenData_ET_PF/MapServer/1"
+    assert registry_of("pip").date_field == "DataDespachoSuperior"
+    assert registry_of("pip").capacity_fields == ("NovasUnidAloj", "NovasCamas")
+    with pytest.raises(ValueError, match="'al', 'et', 'projects', 'pip'"):
         registry_of("hotels")
 
 
