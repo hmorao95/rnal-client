@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "rnal-client: A typed Python wrapper for Portugal's registries of tourist accommodation"
+abstract: >-
+  A typed Python wrapper for the national registries of tourist
+  accommodation published by Turismo de Portugal: the Registo Nacional de
+  Alojamento Local (short-term rentals) and the tourist establishments of the
+  RNET. It counts records and computes grouped totals on the server, and
+  fetches records as typed pandas or polars DataFrames.
+type: software
+authors:
+  - family-names: "Morão"
+    given-names: "Hugo"
+    email: "132693995+hmorao95@users.noreply.github.com"
+version: "0.1.0"
+date-released: "2026-12-19"
+license: MIT
+repository-code: "https://github.com/hmorao95/rnal-client"
+url: "https://github.com/hmorao95/rnal-client"
+keywords:
+  - tourism
+  - short-term rentals
+  - alojamento local
+  - portugal
+  - open data

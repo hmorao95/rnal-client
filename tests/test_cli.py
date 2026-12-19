@@ -1,0 +1,120 @@
+"""Tests of the ``rnal`` command line, driven through ``main(argv)``."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+import responses
+
+from rnal import cli as cli_module
+from rnal.cli import _filters, main
+from tests.conftest import ET, add_layer, add_query, al_record, query_answer, sent
+
+
+def test_filters_parsing():
+    """--filters takes a dict or ``field=a|b;other=c`` text."""
+    assert _filters(None) is None
+    assert _filters("  ") is None
+    assert _filters({"Concelho": "Vila"}) == {"Concelho": "Vila"}
+    assert _filters("Concelho=Vila A|Vila B; Modalidade=Moradia;") == {
+        "Concelho": ["Vila A", "Vila B"],
+        "Modalidade": "Moradia",
+    }
+    with pytest.raises(ValueError, match="must look like"):
+        _filters("Concelho")
+
+
+@responses.activate
+def test_fields():
+    """``fields`` prints the field descriptions as CSV."""
+    add_layer()
+    out = main(["fields"])
+    assert out.startswith("field,type,label,codes\nOBJECTID,OID,")
+
+
+@responses.activate
+def test_count():
+    """``count`` prints the number; bounds stay text."""
+    add_query({"count": 5})
+    assert main(["count", "--filters", "Concelho=Vila", "--start", "2024"]) == 5
+    assert "DATE '2024-01-01'" in sent()[0]["where"]
+
+
+@responses.activate
+def test_counts_et():
+    """``counts`` groups on the server, in the registry asked for."""
+    add_query(
+        {
+            "features": [
+                {
+                    "attributes": {
+                        "NUTSII": "Norte",
+                        "records": 1,
+                        "NrUnidAloj": 2,
+                        "NrCamasFixas": 3,
+                    }
+                }
+            ]
+        },
+        url=ET,
+    )
+    out = main(["--registry", "et", "counts", "NUTSII"])
+    assert out == "NUTSII,records,NrUnidAloj,NrCamasFixas\nNorte,1,2,3\n"
+
+
+@responses.activate
+def test_records():
+    """``records`` prints the records as CSV."""
+    add_query(query_answer([al_record(1)]))
+    out = main(["records", "--fields", "NrRNAL,Concelho", "--where", "NrUtentes > 1"])
+    assert out.splitlines()[0].startswith("OBJECTID,NrRNAL")
+    assert sent()[0]["where"] == "(NrUtentes > 1)"
+
+
+@responses.activate
+def test_to_file(tmp_path):
+    """``to-file`` writes the file and reports the records."""
+    add_query(query_answer([al_record(1), al_record(2)]))
+    path = tmp_path / "al.csv"
+    out = main(["to-file", str(path), "--end", "2024"])
+    assert out == f"Wrote 2 records to {path}"
+    assert path.read_text("utf-8").startswith("OBJECTID,NrRNAL")
+
+
+@responses.activate
+def test_cache_flags(tmp_path):
+    """--cache-dir caches answers; --no-cache turns it off again."""
+    add_query({"count": 1})
+    main(["--cache-dir", str(tmp_path), "count"])
+    main(["--cache-dir", str(tmp_path), "count"])
+    assert len(sent()) == 1
+    main(["--cache-dir", str(tmp_path), "--no-cache", "count"])
+    assert len(sent()) == 2
+
+
+@responses.activate
+def test_query_error_exits_1(capsys):
+    """An expected error prints a message and exits 1."""
+    add_query({"error": {"code": 400, "message": "Failed to execute query."}})
+    with pytest.raises(SystemExit) as info:
+        main(["count", "--where", "Nope = 1"])
+    assert info.value.code == 1
+    assert "refused the query" in capsys.readouterr().err
+
+
+def test_bad_registry_exits_1(capsys):
+    """An unknown registry is refused."""
+    with pytest.raises(SystemExit) as info:
+        main(["--registry", "xx", "fields"])
+    assert info.value.code == 1
+    assert "'al' or 'et'" in capsys.readouterr().err
+
+
+@responses.activate
+def test_cli_entry_point(monkeypatch, capsys):
+    """The console script prints the output once and returns None."""
+    add_layer()
+    monkeypatch.setattr(sys, "argv", ["rnal", "fields"])
+    assert cli_module.cli() is None
+    assert capsys.readouterr().out.startswith("field,type")

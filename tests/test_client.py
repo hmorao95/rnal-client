@@ -1,0 +1,356 @@
+"""Tests of :class:`rnal.RnalClient` against mocked map-server answers."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+import pandas as pd
+import polars as pl
+import pytest
+import responses
+
+from rnal import (
+    PAGE_SIZE,
+    RATE_LIMIT,
+    BlockedError,
+    QueryError,
+    RnalClient,
+    RnalError,
+    RnalHTTPError,
+)
+from rnal import client as client_module
+from rnal.client import _end_day, _names, _position, _start_day
+from tests.conftest import (
+    AL,
+    ET,
+    add_layer,
+    add_query,
+    al_fields,
+    al_record,
+    query_answer,
+    sent,
+)
+
+
+def test_bounds():
+    """Bounds take days, periods and dates; ``end`` keeps a period whole."""
+    assert _start_day(None) is None
+    assert _end_day(None) is None
+    assert _start_day("2024-Q2") == dt.date(2024, 4, 1)
+    assert _start_day(dt.date(2024, 5, 6)) == dt.date(2024, 5, 6)
+    assert _start_day(dt.datetime(2024, 5, 6, 9, tzinfo=dt.UTC)) == dt.date(2024, 5, 6)
+    assert _end_day("2024-02") == dt.date(2024, 2, 29)
+    assert _end_day(dt.date(2024, 5, 6)) == dt.date(2024, 5, 6)
+    assert _end_day(dt.datetime(2024, 5, 6, 9, tzinfo=dt.UTC)) == dt.date(2024, 5, 6)
+
+
+def test_helpers():
+    """Field lists and positions are read leniently."""
+    assert _names(None) is None
+    assert _names(" , ") is None
+    assert _names("Concelho, Modalidade") == ["Concelho", "Modalidade"]
+    assert _names(["NUTSII"]) == ["NUTSII"]
+    assert _position("40,5 ; -8,25") == (40.5, -8.25)
+    assert _position("40.5;-8.25") == (40.5, -8.25)
+    assert _position("north ; west") == (None, None)
+    assert _position(None) == (None, None)
+
+
+def test_rate_limit():
+    """The client keeps to one request a second."""
+    assert RATE_LIMIT.requests_per_second == pytest.approx(1.0)
+    assert RnalClient.rate_limit is RATE_LIMIT
+
+
+@responses.activate
+def test_fields(client):
+    """Fields are described once per registry; the geometry is left out."""
+    add_layer()
+    frame = client.fields()
+    client.fields("al")
+    assert frame["field"].tolist()[:3] == ["OBJECTID", "NrRNAL", "Denominacao"]
+    assert "Shape" not in frame["field"].tolist()
+    row = frame.set_index("field").loc["Modalidade"]
+    assert row["type"] == "String"
+    assert row["codes"] == "Moradia=Moradia; Apartamento=Apartamento"
+    assert len(responses.calls) == 1
+    assert sent("6") == [{"f": "json"}]
+
+
+@responses.activate
+def test_count(client):
+    """``count`` sends the where clause and returns the number."""
+    add_query({"count": 42})
+    assert client.count({"Concelho": "Vila Inventada"}, start="2024", end="2024") == 42
+    assert sent() == [
+        {
+            "where": (
+                "Concelho = 'Vila Inventada' AND DataRegisto >= DATE '2024-01-01' "
+                "AND DataRegisto < DATE '2025-01-01'"
+            ),
+            "returnCountOnly": "true",
+            "f": "json",
+        }
+    ]
+
+
+@responses.activate
+def test_count_without_number(client):
+    """An answer without a count is an error."""
+    add_query({"features": []})
+    with pytest.raises(RnalError, match="sent no count"):
+        client.count()
+
+
+@responses.activate
+def test_records_typed(client):
+    """Records are typed by the field definitions and gain a position."""
+    add_query(query_answer([al_record(1), al_record(2), al_record(3)]))
+    frame = client.records()
+    assert frame.columns.tolist() == [
+        "OBJECTID",
+        "NrRNAL",
+        "Denominacao",
+        "DataRegisto",
+        "Modalidade",
+        "NrUtentes",
+        "Area",
+        "LatLong",
+        "Concelho",
+        "latitude",
+        "longitude",
+    ]
+    assert frame["NrRNAL"].dtype == "Int64"
+    assert frame["Area"].dtype == "float64"
+    assert frame["DataRegisto"].dt.strftime("%Y-%m-%d").tolist() == [
+        "2024-01-02",
+        "2024-01-03",
+        "2024-01-04",
+    ]
+    assert frame["Denominacao"].iloc[0] == "Casa Inventada 1"
+    assert frame["latitude"].tolist() == pytest.approx([40.1, 40.2, 40.3])
+    assert frame["longitude"].iloc[0] == pytest.approx(-8.1)
+    query = sent()[0]
+    assert query["where"] == "1=1"
+    assert query["outFields"] == "*"
+    assert query["returnGeometry"] == "false"
+    assert query["orderByFields"] == "OBJECTID"
+
+
+@responses.activate
+def test_records_missing_values(client):
+    """Nulls stay missing in every type."""
+    record = dict.fromkeys(al_record(1)) | {"OBJECTID": 1}
+    add_query(query_answer([record]))
+    frame = client.records()
+    assert frame["NrUtentes"].isna().all()
+    assert frame["DataRegisto"].isna().all()
+    assert frame["latitude"].isna().all()
+
+
+@responses.activate
+def test_records_pages(client, monkeypatch):
+    """Records are asked for page by page until a short page."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 2)
+    add_query(query_answer([al_record(1), al_record(2)], exceeded=True))
+    add_query(query_answer([al_record(3), al_record(4)], exceeded=True))
+    add_query(query_answer([al_record(5)]))
+    frame = client.records(
+        {"Modalidade": ["Moradia", "Apartamento"]}, fields=["NrRNAL", "Concelho"]
+    )
+    assert frame["OBJECTID"].tolist() == [1, 2, 3, 4, 5]
+    offsets = [q["resultOffset"] for q in sent()]
+    assert offsets == ["0", "2", "4"]
+    assert {q["resultRecordCount"] for q in sent()} == {"2"}
+    assert sent()[0]["outFields"] == "NrRNAL,Concelho"
+    assert sent()[0]["where"] == "Modalidade IN ('Moradia', 'Apartamento')"
+
+
+@responses.activate
+def test_records_server_limit_below_page(client, monkeypatch):
+    """A short page flagged as exceeding the limit is not the last one."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 3)
+    add_query(query_answer([al_record(1)], exceeded=True))
+    add_query(query_answer([]))
+    assert len(client.records()) == 1
+    assert len(sent()) == 2
+
+
+@responses.activate
+def test_records_too_many_pages(client, monkeypatch):
+    """A server that never stops paging is cut off."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 1)
+    monkeypatch.setattr(client_module, "_MAX_PAGES", 2)
+    add_query(query_answer([al_record(1)]))
+    with pytest.raises(RnalError, match="kept sending pages"):
+        client.records()
+
+
+@responses.activate
+def test_records_empty_without_fields(client):
+    """An empty answer without field definitions takes the layer's."""
+    add_query({"features": []})
+    add_layer()
+    frame = client.records({"Concelho": "Nenhuma"})
+    assert frame.empty
+    assert "NrRNAL" in frame.columns
+    assert frame["NrRNAL"].dtype == "Int64"
+
+
+@responses.activate
+def test_establishments_and_units(client):
+    """The shortcuts ask the right layers, by the right date."""
+    add_query(query_answer([al_record(1)]))
+    add_query(query_answer([]), url=ET)
+    assert len(client.units(start="2024-01")) == 1
+    assert client.establishments({"TipologiaET": "Hotel"}, start="2020").empty
+    calls = [str(c.request.url) for c in responses.calls]
+    assert calls[0].startswith(f"{AL}/query")
+    assert calls[1].startswith(f"{ET}/query")
+    assert "DataTituloValAbert" in sent()[1]["where"]
+
+
+@responses.activate
+def test_start_after_end(client):
+    """A reversed range is refused before any request."""
+    with pytest.raises(ValueError, match="is after end"):
+        client.records(start="2025", end="2024")
+    assert not responses.calls
+
+
+@responses.activate
+def test_counts(client):
+    """``counts`` asks for grouped statistics and types them."""
+    add_query(
+        {
+            "features": [
+                {"attributes": {"Concelho": "Vila B", "records": 3, "NrUtentes": 9}},
+                {"attributes": {"Concelho": "Vila A", "records": 2, "NrUtentes": None}},
+            ]
+        }
+    )
+    frame = client.counts("Concelho", {"Modalidade": "Moradia"})
+    assert frame["Concelho"].tolist() == ["Vila A", "Vila B"]
+    assert frame["records"].tolist() == [2, 3]
+    assert frame["NrUtentes"].dtype == "Int64"
+    query = sent()[0]
+    assert query["groupByFieldsForStatistics"] == "Concelho"
+    assert query["orderByFields"] == "Concelho"
+    statistics = json.loads(query["outStatistics"])
+    assert [s["statisticType"] for s in statistics] == ["count", "sum"]
+    assert statistics[1]["onStatisticField"] == "NrUtentes"
+
+
+@responses.activate
+def test_counts_et(client):
+    """ET counts add up units and beds."""
+    add_query({"features": []}, url=ET)
+    frame = client.counts(["NUTSII", "TipologiaET"], registry="et")
+    assert frame.columns.tolist() == [
+        "NUTSII",
+        "TipologiaET",
+        "records",
+        "NrUnidAloj",
+        "NrCamasFixas",
+    ]
+    assert sent()[0]["groupByFieldsForStatistics"] == "NUTSII,TipologiaET"
+
+
+def test_counts_need_a_group(client):
+    """``counts`` needs a field to group by."""
+    with pytest.raises(ValueError, match="group by"):
+        client.counts(" ")
+
+
+@responses.activate
+def test_query_error(client):
+    """ArcGIS's error object, sent with HTTP 200, becomes QueryError."""
+    add_query(
+        {"error": {"code": 400, "message": "Failed to execute query.", "details": []}}
+    )
+    with pytest.raises(QueryError) as info:
+        client.count(where="Nope = 1")
+    assert info.value.code == 400
+
+
+@responses.activate
+def test_query_error_without_code(client):
+    """An error object without a numeric code still raises."""
+    add_query({"error": {"code": "x", "message": "Odd."}})
+    with pytest.raises(QueryError) as info:
+        client.count()
+    assert info.value.code is None
+
+
+@responses.activate
+def test_not_json(client):
+    """A body that is not a JSON object is an error."""
+    add_query("not json", content_type="application/json")
+    add_query("[1, 2]")
+    with pytest.raises(RnalError, match="other than JSON"):
+        client.count()
+    with pytest.raises(RnalError, match="unexpected shape"):
+        client.count(start="2024")
+
+
+@responses.activate
+def test_web_page_is_blocked(client):
+    """An HTML answer is a block or an outage."""
+    add_query("<html>Access denied</html>", status=403, content_type="text/html")
+    with pytest.raises(BlockedError, match="web page"):
+        client.count()
+
+
+@responses.activate
+def test_error_status(client):
+    """A plain error status becomes RnalHTTPError after the retries."""
+    for _ in range(10):
+        add_query('{"message": "Gone"}', status=404)
+    with pytest.raises(RnalHTTPError) as info:
+        client.count()
+    assert info.value.status_code == 404
+    assert info.value.url == f"{AL}/query"
+
+
+@responses.activate
+def test_retry_on_503(client, sleeps):
+    """A 503 is retried with a wait."""
+    add_query("busy", status=503, content_type="text/plain")
+    add_query({"count": 1})
+    assert client.count() == 1
+    assert sleeps
+
+
+@responses.activate
+def test_as_polars(client):
+    """``as_polars`` returns a polars frame."""
+    add_query(query_answer([al_record(1), al_record(2)]))
+    frame = client.records(as_polars=True)
+    assert isinstance(frame, pl.DataFrame)
+    assert frame.height == 2
+
+
+@responses.activate
+def test_to_file(client, tmp_path):
+    """``to_file`` writes the records and returns the count."""
+    add_query(query_answer([al_record(1), al_record(2)]))
+    path = tmp_path / "al.csv"
+    assert client.to_file(path, {"Concelho": "Vila Inventada"}) == 2
+    assert pd.read_csv(path)["NrRNAL"].tolist() == [1001, 1002]
+
+
+@responses.activate
+def test_cache(tmp_path):
+    """With a cache folder, the same query is sent once."""
+    add_query({"count": 7})
+    for _ in range(2):
+        with RnalClient(cache_dir=tmp_path) as client:
+            assert client.count() == 7
+    assert len(sent()) == 1
+
+
+def test_page_size():
+    """Pages stay well below the server's 200,000-record limit."""
+    assert 1_000 <= PAGE_SIZE <= 50_000
+    assert al_fields()[0]["name"] == "OBJECTID"

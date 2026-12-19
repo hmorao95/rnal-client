@@ -1,0 +1,300 @@
+# rnal-client
+
+[![PyPI](https://img.shields.io/pypi/v/rnal-client.svg)](https://pypi.org/project/rnal-client/)
+[![CI](https://github.com/hmorao95/rnal-client/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/rnal-client/actions/workflows/ci.yml)
+[![Docs](https://github.com/hmorao95/rnal-client/actions/workflows/docs.yml/badge.svg)](https://github.com/hmorao95/rnal-client/actions/workflows/docs.yml)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Checked with mypy](https://img.shields.io/badge/mypy-checked-2a6db2.svg)](https://mypy-lang.org/)
+[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
+[![zizmor](https://img.shields.io/badge/%F0%9F%8C%88-zizmor-white?labelColor=white)](https://zizmor.sh/)
+[![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)](https://keepachangelog.com)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/license/mit)
+
+A typed Python wrapper for Portugal's national registries of tourist
+accommodation, published by Turismo de Portugal as open data on its ArcGIS
+map server (`https://geo.turismodeportugal.pt/server/rest/services/TDP`):
+
+- **`al`**, the Registo Nacional de Alojamento Local (RNAL): every
+  registered short-term rental unit (apartments, houses, rooms, guest houses
+  and hostels), 111,703 on 19 December 2026, with its registration and
+  opening dates, type, number of guests, address, position, parish,
+  municipality, district, NUTS II and III regions and regional tourism
+  body;
+- **`et`**, the Registo Nacional dos Empreendimentos Turísticos (RNET):
+  the tourist establishments open today (hotels, apartment hotels, tourist
+  apartments and villages, rural and country houses, campsites...), 5,726
+  on 19 December 2026, with type, star rating, rooms, beds, owner and
+  operator, facilities and opening date.
+
+This wrapper:
+
+- Describes each registry's fields and their codes (`fields`).
+- Counts records (`count`) and computes grouped totals on the server
+  (`counts`: records and guests, or units and beds, by municipality, parish,
+  type... in one request).
+- Fetches records (`records`, `units`, `establishments`) filtered by field
+  values, by registration (AL) or opening (ET) date and by any ArcGIS SQL
+  condition, page by page.
+- Returns typed pandas (or polars) frames: whole numbers as `Int64`, dates
+  as datetimes, text trimmed, and the published position also as
+  `latitude` and `longitude`.
+- Writes CSV, Excel, Parquet or JSON.
+- Sends at most one request a second, retries transient failures and can
+  cache answers on disk (off by default).
+- Is fully typed (strict `mypy` and `ty`, PEP 561 `py.typed`).
+
+No API key required. The data are under CC BY 4.0: see
+[Data and terms](#data-and-terms).
+
+## Installation
+
+```bash
+pip install git+https://github.com/hmorao95/rnal-client
+# or
+uv add git+https://github.com/hmorao95/rnal-client
+```
+
+For polars output, add the `polars` extra
+(`pip install "rnal-client[polars] @ git+https://github.com/hmorao95/rnal-client"`).
+Python 3.12 or later.
+
+## Usage
+
+```python
+from rnal import RnalClient
+
+# Use as a context manager so the HTTP session is closed for you.
+with RnalClient() as client:
+    # What each registry holds, with the codes of coded fields.
+    client.fields()  # Alojamento Local
+    client.fields("et")  # tourist establishments
+
+    # How many AL units were registered in Lisbon in 2024?
+    client.count({"Concelho": "Lisboa"}, start="2024", end="2024")
+
+    # AL units and guests by municipality and type in the Algarve: one request.
+    algarve = client.counts(["Concelho", "Modalidade"], {"NUTSII": "Algarve"})
+
+    # Hotel beds by region and star rating.
+    beds = client.counts(
+        ["NUTSII", "Categoria"], {"TipologiaET": "Hotel"}, registry="et"
+    )
+
+    # The AL units of Porto registered since 2023, a few fields.
+    porto = client.units(
+        {"Concelho": "Porto"},
+        start="2023",
+        fields=["NrRNAL", "DataRegisto", "Modalidade", "NrUtentes", "Freguesia"],
+    )
+
+    # Every five-star hotel.
+    hotels = client.establishments({"TipologiaET": "Hotel", "Categoria": "5"})
+
+    # Any condition in ArcGIS SQL.
+    large = client.units(where="NrUtentes >= 20")
+```
+
+**Filters** map a field to a value or a list of values. Field names are
+those of `fields()` (`Concelho`, `Freguesia`, `Distrito`, `NUTSII`,
+`NUTSIII`, `Modalidade`, `TipologiaET`, `Categoria`...); text is compared on
+the server without regard to case; coded fields take the code (`Moradia`,
+`EstabelecimentoHospedagem`, `Hotel`, `CasaDeCampo`, `5`), which `fields()`
+lists. `where` adds any further condition in ArcGIS SQL.
+
+**`start` and `end`** take a day (`"2024-06-15"`, a `date`) or a period
+(`"2024"`, `"2024-Q2"`, `"2024-06"`); a period given as `end` is kept whole.
+They select on the registration date (`DataRegisto`) in the AL registry and
+on the opening date (`DataTituloValAbert`) in the ET registry.
+
+## Output
+
+`records`, `units` and `establishments` return one row per record, the
+fields in the server's order with the server's names:
+
+- **whole numbers** (registration numbers, guests, rooms, beds) as `Int64`;
+- **dates** as datetimes in UTC without a time zone (`DataRegisto` keeps
+  its time of day; opening dates are at midnight);
+- **text** trimmed of outer spaces; coded fields keep their codes
+  (`Apartamento`, `NaoFiavel`), whose labels `fields()` gives;
+- **positions**: `LatLong` as published (`"37,0657 ; -7,8270"`, with
+  decimal commas or points), plus `latitude` and `longitude` as floats.
+  `FiabilidadeGeo` says how reliable the geocoding is (`Fiavel`,
+  `PoucoFiavel`, `NaoFiavel`): many AL positions are not reliable.
+
+`counts` returns one row per group: the group fields, `records`, and the
+summed capacity, `NrUtentes` (guests) for AL, `NrUnidAloj` (units) and
+`NrCamasFixas` (fixed beds) for ET.
+
+As published on 19 December 2026:
+
+- 496 AL units have a registration date before 2000, the earliest on 1
+  January 1900; these are placeholders, not real dates. Drop them before
+  dating the growth of the registry.
+- `Modalidade` holds `Quartos` (rooms) for some units, a value the field's
+  code list does not name.
+- The ET registry lists the establishments open now; closed ones are not
+  in it, so it gives no history of closures.
+
+### Requests per call
+
+`count` and `counts` send one request. `records` sends one per 10,000
+records (`PAGE_SIZE`): the whole AL registry is 12 requests, about 65 MB and
+some 15 seconds; asking for fewer `fields` makes it much smaller. `fields`
+sends one request per registry and client.
+
+## Files
+
+```python
+with RnalClient() as client:
+    client.to_file("al.parquet")
+    client.to_file("lisbon.csv", {"Concelho": "Lisboa"})
+    client.to_file("hotels.xlsx", {"TipologiaET": "Hotel"}, registry="et")
+```
+
+The format follows the extension: `.csv`, `.xlsx`, `.parquet` or `.json`.
+
+## Cache
+
+Answers can be kept on disk for six hours: `RnalClient(cache_dir="cache")`,
+or wrapkit's `DEFAULT_CACHE_DIR` for `~/.cache/rnal`. The cache is off by
+default.
+
+## Request limits
+
+The map server publishes no request limit and sends no rate-limit headers.
+The client sends at most one request a second (`RATE_LIMIT`; a slower
+`requests_per_second` is allowed, a faster one is refused) and retries 429,
+500, 502, 503 and 504 answers and dropped connections with backoff.
+
+## Command line
+
+```bash
+# What the registries hold
+rnal fields
+rnal --registry et fields
+rnal count --filters "Concelho=Lisboa" --start 2024 --end 2024
+
+# Totals by group, computed on the server
+rnal counts Concelho --filters "NUTSII=Algarve"
+rnal --registry et counts "NUTSII,Categoria" --filters "TipologiaET=Hotel"
+
+# Records to stdout as CSV (values of a field joined by |, fields by ;)
+rnal records --filters "Concelho=Porto;Modalidade=Apartamento|Moradia" --start 2025
+rnal records --where "NrUtentes >= 20" --fields "NrRNAL,Concelho,NrUtentes"
+
+# Files; progress on stderr, a full debug log, a cache
+rnal to-file al.parquet
+rnal --registry et to-file hotels.csv --filters "TipologiaET=Hotel"
+rnal records --filters "Concelho=Faro" --log-level info --log-file rnal.log
+rnal --cache-dir .cache counts Distrito
+```
+
+## Logging
+
+The package logs to the `rnal` logger (requests at DEBUG, retries at
+WARNING). The command line prints warnings to stderr by default; set
+`--log-level info` or `debug`, and `--log-file` for a full log.
+
+## Errors
+
+- `QueryError`: the server refused the query, usually for an unknown field
+  name or a malformed `where` (`code`, `message`, `details`). ArcGIS sends
+  these with HTTP 200.
+- `RnalHTTPError`: the server answered with an error status
+  (`status_code`, `url`, `detail`).
+- `BlockedError`: the server answered with a web page instead of data.
+- `RnalError`: the base class, also raised for an answer that is not the
+  expected JSON.
+- `ValueError`: a bad argument (an unknown registry, a filter key that is
+  not a field name, a bound that cannot be read, `start` after `end`).
+
+The command line prints these as one line and exits with status 1.
+
+## Layout
+
+<!-- docs-layout-start -->
+
+```text
+src/rnal/
+  __init__.py     public API (re-exports) and __version__
+  __main__.py     only runs cli.cli, for `python -m rnal`
+  cli.py          the python-fire CLI and the console-script entry point cli()
+  client.py       RnalClient; the only module that makes HTTP requests
+  exceptions.py   RnalError and its subclasses
+  registries.py   the two registries (REGISTRIES) and the where-clause builder
+tests/
+  __init__.py     makes tests a package (tests import conftest's helpers)
+  conftest.py     made-up answers in ArcGIS's format; HTTP is stubbed
+  test_cli.py     the command line
+  test_client.py  the client
+  test_exceptions.py  the exception classes
+  test_live.py    one live check against the map server, deselected by default
+  test_metadata.py  versions agree, the package ships typed
+  test_registries.py  the registries and the where clauses
+docs/             Sphinx site: index, installation, usage, layout, api, changelog
+```
+
+`client.py` imports `exceptions` and `registries`, never `cli`. The client
+is built on `wrapkit.client.BaseClient`, which owns the session, the
+throttle, the retries and the cache.
+
+<!-- docs-layout-end -->
+
+## Documentation
+
+The full documentation (this guide and the API reference) is built with
+Sphinx from `docs/`:
+
+```bash
+uv run --group docs sphinx-build docs docs/_build/html
+```
+
+## Development
+
+```bash
+git clone https://github.com/hmorao95/rnal-client.git
+cd rnal-client
+uv sync
+uv run pytest                      # never calls the server
+uv run pytest -m live --no-cov     # one smoke test against the server
+```
+
+The tests serve made-up answers in ArcGIS's format; see `AGENTS.md` for
+the quality gate and the conventions.
+
+## Citation
+
+If you use this package, please cite it (see CITATION.cff):
+
+> Morão, H. (2026). *rnal-client* (version 0.1.0). https://github.com/hmorao95/rnal-client
+
+Please also credit the data source, Turismo de Portugal.
+
+## Data and terms
+
+The MIT License covers this code only, not the data. The registries are
+published by Turismo de Portugal, I.P. under the
+[Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
+licence: so say its open data portal (`dadosabertos.turismodeportugal.pt`)
+and its records on dados.gov.pt ("Estabelecimentos de Alojamento Local" and
+"Empreendimentos Turísticos Existentes"), read on 19 December 2026.
+
+CC BY 4.0 lets you share and adapt the data, also commercially, if you
+credit the source, link the licence and say whether you changed the data.
+This wrapper changes the form, not the content: it trims text, turns dates
+and numbers into typed values, and adds `latitude` and `longitude` read from
+`LatLong`. Say so if you publish data fetched with it.
+
+For example: "Source: Turismo de Portugal, Registo Nacional de Alojamento
+Local (geo.turismodeportugal.pt), accessed on 19 December 2026, CC BY 4.0."
+
+**Personal data.** Many AL units are run by private persons: a unit's
+`Denominacao` is sometimes a person's name, and its address and position
+point at a home. A licence on the data does not lift the GDPR. For research,
+prefer `counts` and the `fields` argument, which leave names and addresses
+out, and do not publish records that identify people.
+
+The package ships no data, and its tests use made-up values only. Not
+affiliated with or endorsed by Turismo de Portugal.
