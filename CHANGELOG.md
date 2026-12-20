@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
 ### Added
 
 - `RnalClient`, a client of Turismo de Portugal's open data map server
@@ -30,4 +32,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `rnal` command line (`fields`, `count`, `counts`, `records`,
   `to-file`, with `--registry et`, `projects` or `pip`).
 
-[Unreleased]: https://github.com/hmorao95/rnal-client/commits/main
+[Unreleased]: https://github.com/hmorao95/rnal-client/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hmorao95/rnal-client/releases/tag/v0.1.0

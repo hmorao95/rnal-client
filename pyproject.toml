@@ -30,6 +30,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/hmorao95/rnal-client"
 Repository = "https://github.com/hmorao95/rnal-client"
+Documentation = "https://hmorao95.github.io/rnal-client/"
 Changelog = "https://github.com/hmorao95/rnal-client/blob/main/CHANGELOG.md"
 Issues = "https://github.com/hmorao95/rnal-client/issues"
 "Data source" = "https://dadosabertos.turismodeportugal.pt"
