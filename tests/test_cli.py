@@ -9,7 +9,15 @@ import responses
 
 from rnal import cli as cli_module
 from rnal.cli import _filters, main
-from tests.conftest import ET, add_layer, add_query, al_record, query_answer, sent
+from tests.conftest import (
+    ET,
+    PROJECTS,
+    add_layer,
+    add_query,
+    al_record,
+    query_answer,
+    sent,
+)
 
 
 def test_filters_parsing():
@@ -64,6 +72,29 @@ def test_counts_et():
 
 
 @responses.activate
+def test_counts_projects():
+    """``--registry projects`` adds up new units and beds by decision date."""
+    add_query(
+        {
+            "features": [
+                {
+                    "attributes": {
+                        "NUTSII": "Norte",
+                        "records": 2,
+                        "NovasUnidAloj": 30,
+                        "NovasCamas": 60,
+                    }
+                }
+            ]
+        },
+        url=PROJECTS,
+    )
+    out = main(["--registry", "projects", "counts", "NUTSII", "--start", "2024"])
+    assert out == "NUTSII,records,NovasUnidAloj,NovasCamas\nNorte,2,30,60\n"
+    assert "DataDespachoSuperior >= DATE '2024-01-01'" in sent()[0]["where"]
+
+
+@responses.activate
 def test_records():
     """``records`` prints the records as CSV."""
     add_query(query_answer([al_record(1)]))
@@ -108,7 +139,7 @@ def test_bad_registry_exits_1(capsys):
     with pytest.raises(SystemExit) as info:
         main(["--registry", "xx", "fields"])
     assert info.value.code == 1
-    assert "'al' or 'et'" in capsys.readouterr().err
+    assert "registry must be one of" in capsys.readouterr().err
 
 
 @responses.activate

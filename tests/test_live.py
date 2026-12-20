@@ -21,3 +21,15 @@ def test_live_counts_and_records():
     assert int(by_type["records"].sum()) == total
     assert records["NrRNAL"].dtype == "Int64"
     assert len(records) > 50
+
+
+def test_live_hotel_projects():
+    """The hotel pipeline counts and groups agree (two requests)."""
+    with RnalClient() as client:
+        total = client.count(registry="projects", start="2009", end="2025")
+        by_region = client.counts(
+            "NUTSII", registry="projects", start="2009", end="2025"
+        )
+    assert total > 1000
+    assert int(by_region["records"].sum()) == total
+    assert int(by_region["NovasCamas"].sum()) > 50_000

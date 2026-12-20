@@ -5,7 +5,7 @@ Client
 ------
 
 .. autoclass:: rnal.RnalClient
-   :members: fields, count, counts, records, units, establishments, to_file
+   :members: fields, count, counts, records, units, establishments, projects, to_file
    :show-inheritance:
    :exclude-members: distribution, project_url, default_base_url,
            default_timeout, rate_limit, default_rate, throttle_key, retry_policy,

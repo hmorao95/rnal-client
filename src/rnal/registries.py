@@ -1,4 +1,4 @@
-"""The two registries served, and the building of ArcGIS ``where`` clauses.
+"""The registries served, and the building of ArcGIS ``where`` clauses.
 
 Turismo de Portugal publishes its registries as layers of an ArcGIS map
 server (``https://geo.turismodeportugal.pt/server/rest/services/TDP``):
@@ -8,7 +8,13 @@ server (``https://geo.turismodeportugal.pt/server/rest/services/TDP``):
   ``OpenData_AL/MapServer/6``;
 - ``et``: the Registo Nacional dos Empreendimentos Turísticos (RNET),
   tourist establishments open today (hotels, apartment hotels, rural and
-  country houses, campsites...), layer ``OpenData_ETExistentes/MapServer/0``.
+  country houses, campsites...), layer ``OpenData_ETExistentes/MapServer/0``;
+- ``projects``: projects of tourist establishments with a favourable
+  opinion from Turismo de Portugal (the pipeline of new and altered
+  hotels), layer ``OpenData_ET_PF/MapServer/1``;
+- ``pip``: prior information requests (pedidos de informação prévia) for
+  tourist establishments with a favourable opinion, an earlier stage,
+  layer ``OpenData_ET_PIP_PF/MapServer/2``.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ __all__ = [
 ]
 
 #: The registries' short names.
-type RegistryName = Literal["al", "et"]
+type RegistryName = Literal["al", "et", "projects", "pip"]
 
 
 @dataclass(frozen=True)
@@ -36,7 +42,7 @@ class Registry:
     """One registry: where its layer is and which fields matter.
 
     Attributes:
-        name: The short name (``al`` or ``et``).
+        name: The short name (``al``, ``et``, ``projects`` or ``pip``).
         title: The registry's name, in Portuguese.
         layer: The layer's path below the services root.
         number_field: The field holding the registration number.
@@ -70,6 +76,25 @@ REGISTRIES: dict[RegistryName, Registry] = {
         date_field="DataTituloValAbert",
         capacity_fields=("NrUnidAloj", "NrCamasFixas"),
     ),
+    "projects": Registry(
+        name="projects",
+        title="Projetos de Empreendimentos Turísticos com Parecer Favorável do TdP",
+        layer="OpenData_ET_PF/MapServer/1",
+        number_field="NrRNET",
+        date_field="DataDespachoSuperior",
+        capacity_fields=("NovasUnidAloj", "NovasCamas"),
+    ),
+    "pip": Registry(
+        name="pip",
+        title=(
+            "Pedidos de Informação Prévia de Empreendimentos Turísticos com "
+            "Parecer Favorável do TdP"
+        ),
+        layer="OpenData_ET_PIP_PF/MapServer/2",
+        number_field="NrRNET",
+        date_field="DataDespachoSuperior",
+        capacity_fields=("NovasUnidAloj", "NovasCamas"),
+    ),
 }
 
 
@@ -77,7 +102,7 @@ def registry_of(value: str) -> Registry:
     """Check a ``registry`` argument.
 
     Args:
-        value: ``al`` or ``et`` (case ignored).
+        value: ``al``, ``et``, ``projects`` or ``pip`` (case ignored).
 
     Returns:
         The registry.
@@ -89,7 +114,8 @@ def registry_of(value: str) -> Registry:
     for name, registry in REGISTRIES.items():
         if key == name:
             return registry
-    msg = f"registry must be 'al' or 'et', got {value!r}."
+    names = ", ".join(f"'{name}'" for name in REGISTRIES)
+    msg = f"registry must be one of {names}; got {value!r}."
     raise ValueError(msg)
 
 

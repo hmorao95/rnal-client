@@ -24,6 +24,8 @@ from rnal.client import _end_day, _names, _position, _start_day
 from tests.conftest import (
     AL,
     ET,
+    PIP,
+    PROJECTS,
     add_layer,
     add_query,
     al_fields,
@@ -209,6 +211,48 @@ def test_establishments_and_units(client):
     assert calls[0].startswith(f"{AL}/query")
     assert calls[1].startswith(f"{ET}/query")
     assert "DataTituloValAbert" in sent()[1]["where"]
+
+
+@responses.activate
+def test_projects_and_prior_requests(client):
+    """Projects and prior requests are dated by the decision."""
+    record = {"OBJECTID": 1, "NovasCamas": -4, "DataDespachoSuperior": 0}
+    fields = [
+        {"name": "OBJECTID", "type": "esriFieldTypeOID"},
+        {"name": "NovasCamas", "type": "esriFieldTypeInteger"},
+        {"name": "DataDespachoSuperior", "type": "esriFieldTypeDate"},
+    ]
+    add_query(query_answer([record], fields), url=PROJECTS)
+    add_query(query_answer([], fields), url=PIP)
+    frame = client.projects({"AlteracoesETClass": "Sim"}, start="2024", end="2024")
+    assert frame["NovasCamas"].tolist() == [-4]
+    assert frame["DataDespachoSuperior"].iloc[0] == pd.Timestamp("1970-01-01")
+    assert client.records(registry="pip").empty
+    assert sent()[0]["where"] == (
+        "AlteracoesETClass = 'Sim' AND DataDespachoSuperior >= DATE '2024-01-01' "
+        "AND DataDespachoSuperior < DATE '2025-01-01'"
+    )
+    calls = [str(c.request.url) for c in responses.calls]
+    assert calls[0].startswith(f"{PROJECTS}/query")
+    assert calls[1].startswith(f"{PIP}/query")
+
+
+@responses.activate
+def test_counts_projects(client):
+    """Project counts add up new units and beds."""
+    add_query({"features": []}, url=PROJECTS)
+    frame = client.counts("NUTSII", registry="projects")
+    assert frame.columns.tolist() == [
+        "NUTSII",
+        "records",
+        "NovasUnidAloj",
+        "NovasCamas",
+    ]
+    statistics = json.loads(sent()[0]["outStatistics"])
+    assert [s["onStatisticField"] for s in statistics[1:]] == [
+        "NovasUnidAloj",
+        "NovasCamas",
+    ]
 
 
 @responses.activate
