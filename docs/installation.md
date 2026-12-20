@@ -3,10 +3,13 @@
 Requires Python 3.12 or newer.
 
 ```bash
-uv add git+https://github.com/hmorao95/rnal-client
+uv add rnal-client
 # or
-pip install git+https://github.com/hmorao95/rnal-client
+pip install rnal-client
 ```
+
+The development version installs from GitHub:
+`pip install git+https://github.com/hmorao95/rnal-client`.
 
 To work on the package itself, clone it and let uv create the environment:
 
@@ -22,9 +25,9 @@ uv run rnal fields
 `as_polars=True` needs [polars](https://pola.rs/), an optional extra:
 
 ```bash
-uv add "rnal-client[polars] @ git+https://github.com/hmorao95/rnal-client"
+uv add "rnal-client[polars]"
 # or
-pip install "rnal-client[polars] @ git+https://github.com/hmorao95/rnal-client"
+pip install "rnal-client[polars]"
 ```
 
 `pyarrow` (Parquet export) is a regular dependency; Excel export uses
