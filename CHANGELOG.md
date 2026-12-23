@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `count`, `counts`, `records` and `to_file` with a full day as `end`
+  (`"2024-06-15"`, or `--end 2024-06-15`) left out that last day, and the same
+  day as `start` and `end` was refused with "start is after end". The day is
+  now kept, as documented, with or without a time (`"2024-06-15T18:30"`). A
+  `date` or a period (`"2024-06"`) as `end` was not affected. If you saved
+  records or counts fetched with a day written as text, fetch them again: they
+  miss that day.
+- On the command line, `--filters` on a number field (`"NrUtentes=4"`) always
+  failed: the value went out as text, which the server refuses. The value is
+  now sent as a number when the registry describes the field as one; digits in
+  a text field (`Categoria=5`) stay text. A filter value written as a number
+  costs one more request, to read the registry's fields.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

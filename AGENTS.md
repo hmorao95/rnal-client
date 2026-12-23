@@ -226,16 +226,19 @@ grouped statistics, where clauses, every page of the AL layer).
   session (`force_user_agent`). Do not name a method `_url`: `BaseClient`
   has one.
 - **Queries**: filters become `field = 'value'` or `field IN (...)` through
-  `sql_text`, which doubles quotes; filter keys must be plain names. `where`
-  is the caller's own SQL, added in parentheses. Records are paged by
-  `PAGE_SIZE` in `OBJECTID` order until a short page without
+  `sql_text`, which doubles quotes; filter keys must be plain names. `where` is
+  the caller's own SQL, added in parentheses. The command line's `--filters`
+  values are text: `_typed_filters` turns those of the registry's number fields
+  into numbers, by the field's type, never by the value alone. Records are
+  paged by `PAGE_SIZE` in `OBJECTID` order until a short page without
   `exceededTransferLimit`.
 - **Types**: `_typed` types each column by the answer's field definitions
   (integers `Int64`, decimals `float64`, dates as datetimes, text trimmed)
   and adds `latitude` and `longitude` from `LatLong`. Keep the server's field
   names, order and codes; do not translate or decode them.
 - **Bounds**: `start` and `end` take days or periods (wrapkit's
-  `period_start` and `period_end`) and select on `Registry.date_field`.
+  `period_start` and `period_end`; `period_end` returns a day as it is, so
+  `_end_day` keeps that day) and select on `Registry.date_field`.
 - **Cache**: off by default (`cache_dir=None`). A caller opts in with a folder
   or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/rnal`); six-hour TTL. Keep
   the default off.
