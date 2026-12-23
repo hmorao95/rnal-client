@@ -120,14 +120,16 @@ those of `fields()` (`Concelho`, `Freguesia`, `Distrito`, `NUTSII`,
 `NUTSIII`, `Modalidade`, `TipologiaET`, `Categoria`...); text is compared on
 the server without regard to case; coded fields take the code (`Moradia`,
 `EstabelecimentoHospedagem`, `Hotel`, `CasaDeCampo`, `5`), which `fields()`
-lists. `where` adds any further condition in ArcGIS SQL.
+lists. Give a number field a number (`{"NrUtentes": 4}`): the server refuses
+quoted text there. The command line does it for you (`--filters "NrUtentes=4"`).
+`where` adds any further condition in ArcGIS SQL.
 
 **`start` and `end`** take a day (`"2024-06-15"`, a `date`) or a period
-(`"2024"`, `"2024-Q2"`, `"2024-06"`); a period given as `end` is kept whole.
-They select on the registration date (`DataRegisto`) in the AL registry,
-on the opening date (`DataTituloValAbert`) in the ET registry and on the
-date of the decision (`DataDespachoSuperior`) for projects and prior
-requests; records without that date are left out.
+(`"2024"`, `"2024-Q2"`, `"2024-06"`); a day given as `end` is the last one
+kept, and a period is kept whole. They select on the registration date
+(`DataRegisto`) in the AL registry, on the opening date (`DataTituloValAbert`)
+in the ET registry and on the date of the decision (`DataDespachoSuperior`) for
+projects and prior requests; records without that date are left out.
 
 ## Output
 
@@ -175,7 +177,8 @@ As published on 19 December 2026:
 `count` and `counts` send one request. `records` sends one per 10,000
 records (`PAGE_SIZE`): the whole AL registry is 12 requests, about 65 MB and
 some 15 seconds; asking for fewer `fields` makes it much smaller. `fields`
-sends one request per registry and client.
+sends one request per registry and client. On the command line, a `--filters`
+value written as a number adds one request, to read the registry's fields.
 
 ## Files
 

@@ -49,6 +49,33 @@ def test_count():
     assert "DATE '2024-01-01'" in sent()[0]["where"]
 
 
+@pytest.mark.parametrize(
+    ("filters", "where"),
+    [
+        ("NrUtentes=4", "NrUtentes = 4"),
+        ("NRUTENTES=4|6", "NRUTENTES IN (4, 6)"),
+        ("Area=2.5", "Area = 2.5"),
+        ("Concelho=0801;NrUtentes=4", "Concelho = '0801' AND NrUtentes = 4"),
+        ("NrUtentes=four", "NrUtentes = 'four'"),
+    ],
+)
+@responses.activate
+def test_number_filters(filters, where):
+    """Number fields get numbers; digits in a text field stay quoted text."""
+    add_layer()
+    add_query({"count": 5})
+    assert main(["count", "--filters", filters]) == 5
+    assert sent()[0]["where"] == where
+
+
+@responses.activate
+def test_text_filters_send_one_request():
+    """The fields are read only for a filter value written as a number."""
+    add_query({"count": 5})
+    main(["count", "--filters", "Concelho=Vila"])
+    assert len(responses.calls) == 1
+
+
 @responses.activate
 def test_counts_et():
     """``counts`` groups on the server, in the registry asked for."""
