@@ -387,6 +387,13 @@ def test_requests_for_the_whole_registry(client):
     assert layer.requests == 12
 
 
+@pytest.mark.parametrize("fields", [[], "", " , "])
+def test_no_field_chosen(client, fields):
+    """An empty choice of fields is refused; it would fetch names and addresses."""
+    with pytest.raises(ValueError, match="at least one field"):
+        client.records(fields=fields)
+
+
 @responses.activate
 def test_records_empty_without_fields(client):
     """An empty answer without field definitions takes the layer's."""

@@ -547,14 +547,18 @@ class RnalClient(BaseClient):
             ``longitude`` as floats.
 
         Raises:
-            ValueError: For a bad argument (a bound that cannot be read,
-                ``start`` after ``end``, a filter that is not a field name).
+            ValueError: For a bad argument (a bound that cannot be read or can
+                be read in two ways, ``start`` after ``end``, a filter that is
+                not a field name, an empty list of values or fields).
             RnalError: If a page brings no new record though more were due, or
                 the server sends more pages than any registry holds.
-        """  # ruff: ignore[extraneous-docstring-exception] - ValueError comes from the where builder
+        """
         reg = registry_of(registry)
         clause = _query_where(reg, filters, start, end, where)
-        names = _names(fields) or ["*"]
+        names = ["*"] if fields is None else _names(fields)
+        if not names:
+            msg = "Give at least one field, or leave fields out for all of them."
+            raise ValueError(msg)
         # Each page starts after the last OBJECTID of the one before. Counting the
         # records already read (resultOffset) would skip some when others have left
         # the registry in between.
