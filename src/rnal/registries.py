@@ -141,19 +141,32 @@ _EIGHT_FIGURES = re.compile(
     r"(?<![\d:.])((?:19|20)\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?=\s|$)"
 )
 
+# The comma in 10:00:05,5.
+_COMMA = re.compile(r"(?<=:\d\d),(?=\d)")
+
 # A time of day in the text of a date: 2024-06-15 18:30, 20240615T1830.
 _CLOCK = re.compile(r":|\dT\d", re.IGNORECASE)
 
-# The whole time: 10:00:05.5, T1830, 10h, 10 am. Its figures say nothing about the
-# day: to 10:00 01-2021 pandas adds today's day of the month.
-_TIME = re.compile(
-    r"\d+:[\d:.]+|(?<=\d)T\d+|(?<!\d)\d{1,2}\s*(?:h\d*|[ap]m)(?![^\W_])", re.IGNORECASE
+# A full day: year, month and day in figures (2024-06-15, or 20240615 and perhaps the
+# time without a break) or with the month as a word. To a month or a year with a time,
+# such as 10:00 01-2021, pandas adds a day of its own; so the day of the month may be
+# no part of a time (10:00, 10h, 10 am, 10.30 pm, 30 min).
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+_DAY = (
+    r"\d{1,2}(?:st|[nr]d|th)?"
+    r"(?![\d:]|(?:\.\d+)?\s*(?:h|[ap]\.?m|m(?!ar|ay|on)|s(?!at|un|ep)))"
+)
+_FULL_DAY = re.compile(
+    r"(?<![\d:.])\d{8}(?:\d{4}|\d{6})?(?!\d)|"
+    rf"(?<![\d:])\d{{4}}[-/., ]+\d{{1,2}}[-/., ]+{_DAY}|"
+    rf"(?<![\w:.,+]){_DAY}[-/., ]*{_MONTH}[-/., ]*\d{{4}}|"
+    rf"{_MONTH}[-/., ]*{_DAY}[-/., ]+\d{{4}}|"
+    rf"(?<![\d:])\d{{4}}[-/., ]*{_MONTH}[-/., ]*{_DAY}",
+    re.IGNORECASE,
 )
 
-# A part of a day: a figure or the name of a month.
-_PART = re.compile(
-    r"\d+|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*", re.IGNORECASE
-)
+# A time after a T, which wrapkit can take for a month or a year (2021 T10).
+_T_TIME = re.compile(r"(?<![A-Z])T\d", re.IGNORECASE)
 
 
 def registry_of(value: str) -> Registry:
@@ -202,14 +215,15 @@ def days_of(value: object) -> tuple[dt.date, dt.date]:
         # not 10:00 2026-11-30.
         iso = f"{found[3]}-{month:02}-{day:02}"
         label = f"{text[: found.start()]}{iso}{text[found.end() :]}"
+    # wrapkit from 0.11.10 on refuses a comma before the fraction of a second.
+    label = _COMMA.sub(".", label)
     # Versions of wrapkit differ in what they refuse and in what they say.
     with contextlib.suppress(ValueError):
         # period_end gives the day after a year, quarter or month, but a day as it
         # is. Only the days are compared: "today" gives two instants.
         first, after = period_start(label).date(), period_end(label).date()
-        # One day needs a year, a month and a day, or the figures of 20240615T1830.
-        parts = _PART.findall(_TIME.sub(" ", label))
-        whole = after > first or len(parts) >= 3 or any(len(p) == 8 for p in parts)  # ruff: ignore[magic-value-comparison] - see above
+        # Neither a time nor its figures may stand for a part of the day.
+        whole = _FULL_DAY.search(label) if after == first else not _T_TIME.search(label)
         # A year that is not in the text is a guess (24-06-15, 12:30).
         written = whole and f"{first.year:04d}" in text
         if clear and (written or text.lower() in {"now", "today"}):
