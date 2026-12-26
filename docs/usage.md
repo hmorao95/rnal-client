@@ -52,12 +52,14 @@ take the code (`Moradia`, `EstabelecimentoHospedagem`, `Hotel`, `CasaDeCampo`,
 `5`), which `fields()` lists. Give a number field a number (`{"NrUtentes": 4}`):
 the server refuses quoted text there. The command line does it for you
 (`--filters "NrUtentes=4"`). `where` adds any further condition in ArcGIS SQL.
+The values are part of the request's address. A list of 300 registration numbers
+was accepted; longer ones were not tried, so give several thousand in parts.
 
 In a filter on a date field (`DataRegisto`, `DataAberturaPublico`,
 `DataTituloValAbert`, `DataDespachoSuperior`), a `date` means that whole day,
 and a `datetime` or a pandas `Timestamp` that moment, in Lisbon clock time and
 to the second: `pd.Timestamp("2024-06-15")` is midnight only. Text is read the
-same way: `"2024-06-15"` is the day, `"2024-06"` the month and
+same way: `"2024-06-15"` is the day, `"2024-06"` the month, `"2024"` the year and
 `"2024-06-15 09:30:05"` the moment.
 
 **`start` and `end`** take a day (`"2024-06-15"`, a `date`) or a period

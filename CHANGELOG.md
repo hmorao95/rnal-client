@@ -15,9 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registry takes twelve requests again; keep it with `to_file`.
 - Now a `ValueError`: a day that can be read in two ways, such as `01/11/2026`,
   or text that is no one day or period (`24-06-15`, `2024-T2`), in `start`, `end`
-  and filters; an empty choice of `fields`, which returned every field; a field
-  given twice in `--filters`; a missing value, or a time with a time zone or a
-  fraction of a second, in a filter.
+  and filters; an empty choice of `fields`, which returned every field (leave
+  `fields` out for that); a field given twice in `--filters`; a missing value, or
+  a time with a time zone or a fraction of a second, in a filter; a number that is
+  no year or day, in a filter on a date field.
+- `records` asks for `OBJECTID` even when it is not among the `fields` chosen,
+  and leaves it out of the frame. An archive recorded with `WRAPKIT_SNAPSHOT`
+  that holds records of more than one page, or with a choice of `fields`, has to
+  be recorded again: its replay stops with an error.
 - The command line no longer prints an empty line after its CSV.
 - The documentation now says that dates are in Lisbon clock time, not in UTC. The
   values have not changed; undo any conversion from UTC.
@@ -57,8 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of more than 10,000 records that were made with a cache after an interrupted
   run; nothing in the file shows it.
 - With a cache, an error that the server sends with HTTP 200, or an answer cut
-  short, was repeated for six hours. It is no longer kept. Empty the cache folder
-  once after the update, since it can still hold errors and single pages.
+  short, was repeated for six hours. It is no longer kept. What the cache already
+  holds stays in use for up to six hours (`cache_ttl`), errors and first pages
+  among it: empty the folder (`cache_dir`; `~/.cache/rnal` for
+  `DEFAULT_CACHE_DIR`) before the first run after the update.
+- A field given twice in `--filters` (`"Concelho=Lisboa;Concelho=Porto"`) used
+  only its last value; it is now an error that shows the form `Concelho=a|b`.
+  Fetch again what was made that way: only the last value is in it.
 - A pandas column, an array or any other iterable in `filters` is now a list of
   values, and NumPy's numbers are numbers: `list(frame["NrRNAL"])` was refused.
 - `latitude` and `longitude` were missing for the two hotels whose position has

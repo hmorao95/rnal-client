@@ -210,8 +210,10 @@ grouped statistics, where clauses, every page of the AL layer).
   'lisboa'` matches `Lisboa`, `FiabilidadeGeo = 'Fiavel'` also `Fiável`), and
   so does grouping, but a leading space makes another value; `IN (...)`,
   `DATE 'YYYY-MM-DD'` literals (midnight) and quotes doubled inside strings
-  work. `TIMESTAMP 'YYYY-MM-DD hh:mm:ss'` is ArcGIS's documented form and was
-  not tried on this server.
+  work, and so do `TIMESTAMP 'YYYY-MM-DD hh:mm:ss'` and `OBJECTID > n` with
+  `orderByFields=OBJECTID` (checked on 26 December 2026: two pages of a query
+  with `OR` in brackets, a moment, and a day in summer gave the records of the
+  whole layer read the day before).
 - **Dates** are milliseconds since 1970 that give Lisbon clock time when read
   as UTC. The layers name no time zone (`dateFieldsTimeReference` is null),
   but the AL registrations since 2019 (read on 25 December 2026) keep the same
@@ -236,9 +238,9 @@ grouped statistics, where clauses, every page of the AL layer).
   registry, a filter key that is not a field name, a bound that cannot be
   read, a reversed range) are `ValueError`.
 - **HTTP**: every request goes through `RnalClient._get`, which hands it to
-  `BaseClient._send` with `cache=True` (cache lookup, retries, the
-  throttle), adds `f=json`, decodes the JSON and raises `QueryError` for an
-  ArcGIS error object. `_check` maps a web page or an error status to the
+  `BaseClient._send` (cache lookup, except for the later pages of `records`,
+  retries, the throttle), adds `f=json`, decodes the JSON and raises
+  `QueryError` for an ArcGIS error object. `_check` maps a web page or an error status to the
   package's errors. The User-Agent is `BaseClient`'s (`distribution =
   "rnal-client"` and its installed version), sent even through a caller's
   session (`force_user_agent`). Do not name a method `_url`: `BaseClient`
@@ -269,8 +271,8 @@ grouped statistics, where clauses, every page of the AL layer).
 - **Cache**: off by default (`cache_dir=None`). A caller opts in with a folder
   or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/rnal`); six-hour TTL. Keep
   the default off. `_cacheable` keeps errors and pages that others follow out
-  of it, and `records` never caches a later page, so no result mixes pages of
-  different hours.
+  of it (grouped totals are one answer of any length), and `records` never
+  caches a later page, so no result mixes pages of different hours.
 - **Secrets**: none are needed.
 - **Line length**: formatter targets 88; `E501` allows up to 150.
 - **Imports**: fire is imported lazily (inside wrapkit's `run`) on purpose.
