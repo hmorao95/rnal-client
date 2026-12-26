@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The same holds for a day after a time or a weekday (`10:00 01/11/2026`), and
   for text that is no day (`2024-T12`, `2024-6M`, `M6 2024`,
   `02-M-2024`, `112026`): it is now refused.
+- A month or a year with a time was read as one day: `10:00 01-2021` as today's
+  day of the month in January 2021, `01-2021 10:00` as 1 January, `10:00 2021` as
+  today's day and month in 2021. It is now refused. Fetch again what was selected
+  with such text.
 - `start`, `end` and filters read and refuse the same text with every version of
   wrapkit, and with the same message. wrapkit 0.11.10 alone refuses
   `10:00 30/11/2026`, `Monday 30/11/2026` and `Monday 20261130`, which have one

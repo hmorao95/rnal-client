@@ -144,6 +144,17 @@ _EIGHT_FIGURES = re.compile(
 # A time of day in the text of a date: 2024-06-15 18:30, 20240615T1830.
 _CLOCK = re.compile(r":|\dT\d", re.IGNORECASE)
 
+# The whole time: 10:00:05.5, T1830, 10h, 10 am. Its figures say nothing about the
+# day: to 10:00 01-2021 pandas adds today's day of the month.
+_TIME = re.compile(
+    r"\d+:[\d:.]+|(?<=\d)T\d+|(?<!\d)\d{1,2}\s*(?:h\d*|[ap]m)(?![^\W_])", re.IGNORECASE
+)
+
+# A part of a day: a figure or the name of a month.
+_PART = re.compile(
+    r"\d+|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*", re.IGNORECASE
+)
+
 
 def registry_of(value: str) -> Registry:
     """Check a ``registry`` argument.
@@ -183,21 +194,25 @@ def days_of(value: object) -> tuple[dt.date, dt.date]:
     text = str(value).strip()
     label = _EIGHT_FIGURES.sub(r"\1-\2-\3", text)
     clear = not _NOT_A_DAY.match(text)
-    if parts := _YEAR_LAST.search(text):
-        month, day = sorted((int(parts[1]), int(parts[2])))
+    if found := _YEAR_LAST.search(text):
+        month, day = sorted((int(found[1]), int(found[2])))
         # Two different numbers up to 12 can each be the month.
         clear = clear and (month == day or day > 12)  # ruff: ignore[magic-value-comparison] - months
         # The year first: wrapkit from 0.11.10 on refuses 10:00 30/11/2026, but
         # not 10:00 2026-11-30.
-        iso = f"{parts[3]}-{month:02}-{day:02}"
-        label = f"{text[: parts.start()]}{iso}{text[parts.end() :]}"
+        iso = f"{found[3]}-{month:02}-{day:02}"
+        label = f"{text[: found.start()]}{iso}{text[found.end() :]}"
     # Versions of wrapkit differ in what they refuse and in what they say.
     with contextlib.suppress(ValueError):
         # period_end gives the day after a year, quarter or month, but a day as it
         # is. Only the days are compared: "today" gives two instants.
         first, after = period_start(label).date(), period_end(label).date()
+        # One day needs a year, a month and a day, or the figures of 20240615T1830.
+        parts = _PART.findall(_TIME.sub(" ", label))
+        whole = after > first or len(parts) >= 3 or any(len(p) == 8 for p in parts)  # ruff: ignore[magic-value-comparison] - see above
         # A year that is not in the text is a guess (24-06-15, 12:30).
-        if clear and (f"{first.year:04d}" in text or text.lower() in {"now", "today"}):
+        written = whole and f"{first.year:04d}" in text
+        if clear and (written or text.lower() in {"now", "today"}):
             return first, first if after == first else after - dt.timedelta(days=1)
     msg = (
         f"Cannot parse {text!r} as one day or period in one way only: write a day "
