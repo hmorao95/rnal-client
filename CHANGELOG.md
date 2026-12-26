@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+The first version on PyPI. 0.1.0 was only on GitHub.
+
 ### Changed
 
 - Require wrapkit 0.11 (`wrapkit>=0.11,<0.12`).
@@ -122,5 +126,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `rnal` command line (`fields`, `count`, `counts`, `records`,
   `to-file`, with `--registry et`, `projects` or `pip`).
 
-[Unreleased]: https://github.com/hmorao95/rnal-client/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/hmorao95/rnal-client/releases/tag/v0.1.0
+[Unreleased]: https://github.com/hmorao95/rnal-client/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/hmorao95/rnal-client/compare/050540cf7496ec440bfeff1595e59d21d3570621...v0.2.0
+[0.1.0]: https://github.com/hmorao95/rnal-client/tree/050540cf7496ec440bfeff1595e59d21d3570621

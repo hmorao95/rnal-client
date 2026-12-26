@@ -348,7 +348,7 @@ the quality gate and the conventions.
 
 If you use this package, please cite it (see CITATION.cff):
 
-> Morão, H. (2026). *rnal-client* (version 0.1.0). https://github.com/hmorao95/rnal-client
+> Morão, H. (2026). *rnal-client* (version 0.2.0). https://github.com/hmorao95/rnal-client
 
 Please also credit the data source, Turismo de Portugal.
 
