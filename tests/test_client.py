@@ -60,6 +60,36 @@ def test_end_day_is_kept(client, end):
     )
 
 
+@pytest.mark.parametrize("bound", ["start", "end"])
+def test_day_with_two_readings(client, bound):
+    """A day that can be read in two ways is refused before any request."""
+    with pytest.raises(ValueError, match="in one way only"):
+        client.count(**{bound: "01/11/2026"})
+
+
+@responses.activate
+def test_filter_by_day(client):
+    """A day in ``filters`` selects what the same ``start`` and ``end`` select."""
+    day = dt.date(2024, 6, 15)
+    for _ in range(2):
+        add_query({"count": 8})
+    assert client.count({"DataRegisto": day}) == client.count(start=day, end=day)
+    by_filter, by_bounds = (q["where"] for q in sent())
+    assert by_filter == f"({by_bounds})"
+
+
+@responses.activate
+def test_filter_with_values_of_a_frame(client):
+    """Numbers and times of a frame select its records again."""
+    add_query(query_answer([al_record(1), al_record(2)]))
+    add_query({"count": 2})
+    frame = client.records()
+    client.count({"NrRNAL": frame["NrRNAL"], "DataRegisto": frame["DataRegisto"].max()})
+    assert sent()[1]["where"] == (
+        "NrRNAL IN (1001, 1002) AND DataRegisto = DATE '2024-01-03'"
+    )
+
+
 def test_helpers():
     """Field lists and positions are read leniently."""
     assert _names(None) is None

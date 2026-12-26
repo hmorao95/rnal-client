@@ -69,6 +69,17 @@ def test_number_filters(filters, where):
 
 
 @responses.activate
+def test_day_filters():
+    """A day of a date field is the whole day, without asking for the fields."""
+    add_query({"count": 5})
+    assert main(["count", "--filters", "DataRegisto=2024-06-15"]) == 5
+    assert sent()[0]["where"] == (
+        "(DataRegisto >= DATE '2024-06-15' AND DataRegisto < DATE '2024-06-16')"
+    )
+    assert len(responses.calls) == 1
+
+
+@responses.activate
 def test_text_filters_send_one_request():
     """The fields are read only for a filter value written as a number."""
     add_query({"count": 5})

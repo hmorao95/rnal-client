@@ -18,13 +18,12 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack, overload, over
 import pandas as pd
 from wrapkit.client import BaseClient
 from wrapkit.frames import as_polars as to_polars
-from wrapkit.frames import period_end, period_start
 from wrapkit.http import RateLimit, RetryPolicy
 from wrapkit.io import write_frame
 from wrapkit.log import package_logger
 
 from rnal.exceptions import BlockedError, QueryError, RnalError, RnalHTTPError
-from rnal.registries import registry_of, where_clause
+from rnal.registries import days_of, registry_of, where_clause
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -84,15 +83,16 @@ def _start_day(value: dt.date | str | None) -> dt.date | None:
         The first day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_start
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    return period_start(value).date()
+    return days_of(value)[0]
 
 
 def _end_day(value: dt.date | str | None) -> dt.date | None:
@@ -105,20 +105,16 @@ def _end_day(value: dt.date | str | None) -> dt.date | None:
         The last day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_end
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    stop = period_end(value)
-    # period_end gives the instant after a year, quarter or month, but returns a
-    # day (or a day with a time) as it is: that day is itself the last one kept.
-    if stop == period_start(value):
-        return stop.date()
-    return (stop - pd.Timedelta(days=1)).date()
+    return days_of(value)[1]
 
 
 def _names(value: str | Sequence[str] | None) -> list[str] | None:
