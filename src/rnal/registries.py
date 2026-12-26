@@ -124,14 +124,21 @@ _YEAR_LAST = re.compile(r"(?<![\d:])(\d{1,2})[-/., ]+(\d{1,2})[-/., ]+(\d{4})(?!
 
 # Text that pandas takes for one day though it is none: a quarter written first
 # (3Q2024) or with a T for "trimestre" (2024-T2, read as February), any other
-# number with a letter (M6 2024, 2024-S1, 2024-6M; 2024-Q2 and 2024-M06 are read), a
-# month and year in six figures (112026), an unfinished date (2024-) and two days
-# (2024-06-15/2024-06-20).
+# number with a letter (M6 2024, 02-M-2024, 2024-S1, 2024-6M; 2024-Q2 and 2024-M06 are
+# read), a month and year in five or six figures (112026), an unfinished date (2024-)
+# and two days (2024-06-15/2024-06-20). A weekday may come before each.
 _NOT_A_DAY = re.compile(
-    r"\d{0,2}\.?[A-Z]\d{0,2}\W?\d{4}|\d{4}\W?\d{0,2}[A-LN-PR-Z]\d{0,2}$|"
-    r"\d{4}\W?\d{1,2}\s?[AP]?M$|(?!19|20)\d{6}$|\d{4}[^\w-]M\d+$|\d{4}\W+$|"
-    r"\d{4}\D\d{1,2}\D\d{1,2}(?![\dTZ]|$|\s+\d{1,2}:)",
+    r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\W+)?(?:"
+    r"\d{0,2}\W?[A-Z]\d{0,2}\W?\d{4}|\d{4}\W?\d{0,2}[A-LN-PR-Z]\d{0,2}$|"
+    r"\d{4}T?\W*\d{1,2}\s?[AP]?M$|(?!19|20)\d{6}(?!\d)|\d{5}(?!\d)|\d{4}[^\w-]M\d+$|\d{4}\W+$|"
+    r"\d{4}\D\d{1,2}\D\d{1,2}(?![\dTZ]|$|\s+\d{1,2}:))",
     re.IGNORECASE,
+)
+
+# A day in eight figures. After a weekday (Monday 20240615) wrapkit reads it before
+# 0.11.10 only.
+_EIGHT_FIGURES = re.compile(
+    r"(?<![\d:.])((?:19|20)\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?=\s|$)"
 )
 
 # A time of day in the text of a date: 2024-06-15 18:30, 20240615T1830.
@@ -174,7 +181,8 @@ def days_of(value: object) -> tuple[dt.date, dt.date]:
             be read in two ways (``05/06/2024``; ``30/06/2024`` cannot).
     """
     text = str(value).strip()
-    label, clear = text, not _NOT_A_DAY.match(text)
+    label = _EIGHT_FIGURES.sub(r"\1-\2-\3", text)
+    clear = not _NOT_A_DAY.match(text)
     if parts := _YEAR_LAST.search(text):
         month, day = sorted((int(parts[1]), int(parts[2])))
         # Two different numbers up to 12 can each be the month.
