@@ -42,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DataRegisto` in `filters`: it is too small, and mostly empty.
 - A day written `01/11/2026` in `start` or `end` was read as 11 January. Fetch
   again what was selected with such a day: its dates do not fit the days meant.
+  The same holds for a day after a time or a weekday (`10:00 01/11/2026`), and
+  for text that is no day (`2024-T12`, `2024-6M`, `112026`): it is now refused.
+- `start`, `end` and filters read and refuse the same text with every version of
+  wrapkit, and with the same message. wrapkit 0.11.10 alone refuses
+  `10:00 30/11/2026` and `Monday 30/11/2026`, which have one reading only.
 - `counts` grouped by a date gave numbers such as `1733097600000`. Its group
   fields now have the types of `records`. Saved tables can be converted with
   `pd.to_datetime(column, unit="ms")`.
