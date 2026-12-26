@@ -379,6 +379,17 @@ def test_only_whole_answers_are_cached(tmp_path, monkeypatch, size, again):
 
 
 @responses.activate
+def test_long_grouped_totals_are_cached(tmp_path, monkeypatch):
+    """Grouped totals are one answer, kept also with more groups than a page has."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 2)
+    rows = [{"Concelho": f"Vila {n}", "records": n, "NrUtentes": n} for n in (1, 2, 3)]
+    add_query(_groups(rows, Concelho="String"))
+    with RnalClient(cache_dir=tmp_path) as client:
+        assert [len(client.counts("Concelho")) for _ in range(2)] == [3, 3]
+    assert len(sent()) == 1
+
+
+@responses.activate
 def test_requests_for_the_whole_registry(client):
     """The page size of the client takes 111,703 records in twelve requests."""
     layer = Layer(111_703)
@@ -580,6 +591,7 @@ def test_counts_add_up_groups_equal_after_trimming(client):
     assert frame["records"].tolist() == [8, 395, 2, 6]
     assert frame["NrUtentes"].tolist() == [pd.NA, 904, 3, 5]
     assert frame["NrUtentes"].dtype == "Int64"
+    assert frame["Concelho"].dtype == object  # as in records
 
 
 def test_counts_need_a_group(client):
@@ -623,8 +635,17 @@ def test_not_json(client):
 def test_web_page_is_blocked(client):
     """An HTML answer is a block or an outage."""
     add_query("<html>Access denied</html>", status=403, content_type="text/html")
-    with pytest.raises(BlockedError, match="web page"):
+    with pytest.raises(BlockedError, match="web page") as info:
         client.count()
+    assert "too long" not in str(info.value)
+
+
+@responses.activate
+def test_web_page_for_a_long_address(client):
+    """A long list of filter values can be the reason, so the message says it."""
+    add_query("<html>Too long</html>", status=414, content_type="text/html")
+    with pytest.raises(BlockedError, match="filter values in parts"):
+        client.count({"NrRNAL": range(1000, 2000)})
 
 
 @responses.activate

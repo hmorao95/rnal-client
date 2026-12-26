@@ -262,12 +262,14 @@ def _whole_days(value: object, *, dated: bool) -> tuple[dt.date, dt.date] | None
         dated: Whether the field holds dates.
 
     Returns:
-        The two days of a ``date``, or of the text of a day or period given for
-        a date field; ``None`` for anything else, such as a time.
+        The two days of a ``date``, or of the text of a day or period (or a year
+        as a number) given for a date field; ``None`` for anything else, such as
+        a time.
     """
     if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
         return value, value
-    if dated and isinstance(value, str) and not _CLOCK.search(value):
+    # A bare number is no date: a year or a day in digits is read, others refused.
+    if dated and isinstance(value, str | int | float) and not _CLOCK.search(str(value)):
         return days_of(value)
     return None
 

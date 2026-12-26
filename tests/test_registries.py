@@ -142,6 +142,7 @@ MORNING = "TIMESTAMP '2024-06-15 09:30:05'"
         ("2024-06-15", JUNE_15),
         ("20240615", JUNE_15),
         ("15/06/2024", JUNE_15),
+        (20240615, JUNE_15),
         (
             "2024-Q2",
             "(DataRegisto >= DATE '2024-04-01' AND DataRegisto < DATE '2024-07-01')",
@@ -189,6 +190,13 @@ def test_where_clause_with_dates_in_other_fields():
 def test_where_clause_refuses_times_no_record_has(value):
     """A time zone or a fraction of a second is told, not cut off."""
     with pytest.raises(ValueError, match="Lisbon clock time"):
+        where_clause({"DataRegisto": value}, date_field="D")
+
+
+@pytest.mark.parametrize("value", [1733097600000, 1733097600000.0, True])
+def test_where_clause_refuses_numbers_that_are_no_date(value):
+    """A date field is never compared with a bare number."""
+    with pytest.raises(ValueError, match="Cannot parse"):
         where_clause({"DataRegisto": value}, date_field="D")
 
 

@@ -76,6 +76,10 @@ _LATLONG = "LatLong"
 # matches.
 _NO_SEMICOLON = re.compile(r"\s*(\d+[.,]\d+)[\s,]*(-\d+[.,]\d+)\s*")
 
+# Longer addresses than this were not tried on the server; one of 3,134 characters
+# (300 registration numbers in a filter) was answered.
+_LONG_ADDRESS = 4_000
+
 # The most pages read in one call: far more than any registry needs.
 _MAX_PAGES = 1_000
 
@@ -321,6 +325,11 @@ class RnalClient(BaseClient):
                 f"{resp.status_code}), not data: a block or an outage. Wait "
                 "and retry later."
             )
+            if len(resp.url) > _LONG_ADDRESS:
+                msg += (
+                    f" Or the address is too long ({len(resp.url)} characters): "
+                    "give a long list of filter values in parts."
+                )
             raise BlockedError(msg)
         if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - the first error status
             # "<" is excluded inside a tag, so a run of them takes linear time.
@@ -335,6 +344,7 @@ class RnalClient(BaseClient):
         ArcGIS sends its errors with HTTP 200, so they pass :meth:`_check`. The
         first page of a longer answer is asked for again with the others:
         records leave the registry, and an old page would bring them back.
+        Grouped totals come in one answer, however many groups there are.
 
         Args:
             resp: The answer.
@@ -346,12 +356,11 @@ class RnalClient(BaseClient):
             data = json.loads(resp.content.decode("utf-8-sig"))
         except ValueError:
             return False
-        return (
-            isinstance(data, dict)
-            and "error" not in data
-            and not data.get("exceededTransferLimit")
-            and len(data.get("features") or []) < PAGE_SIZE
-        )
+        if not isinstance(data, dict) or "error" in data:
+            return False
+        full = len(data.get("features") or []) >= PAGE_SIZE
+        followed = full and "outStatistics=" not in resp.url
+        return not (followed or data.get("exceededTransferLimit"))
 
     def _get(
         self, path: str, params: dict[str, str], label: str, *, cache: bool = True
@@ -739,8 +748,11 @@ class RnalClient(BaseClient):
             frame[name] = _typed_column(frame[name], kinds.get(name))
         if frame.duplicated(groups).any():
             # Groups that differed only in outer spaces. Adding up is right for the
-            # count and the sums, the only statistics asked for.
+            # count and the sums, the only statistics asked for. groupby has its own
+            # type for text.
+            types = frame.dtypes.to_dict()
             frame = frame.groupby(groups, dropna=False, as_index=False).sum(min_count=1)
+            frame = frame.astype(types)
         return frame.sort_values(groups, kind="stable", ignore_index=True)
 
     # ------------------------------------------------------------------ #
