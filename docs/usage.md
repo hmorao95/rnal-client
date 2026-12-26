@@ -104,8 +104,8 @@ As published in December 2026:
   to leave. The registry cannot give the number registered in 2024, nor how
   many units there were at an earlier date. To follow entries and exits, keep
   dated copies of it.
-- 496 AL units have a registration date before 2000, the earliest on 1
-  January 1900; these are placeholders, not real dates. Drop them before
+- 496 AL units (on 19 December) have a registration date before 2000, the
+  earliest on 1 January 1900; these are placeholders, not real dates. Drop them before
   counting units by registration year.
 - Some values are not in the fields' code lists: `Modalidade` `Quartos`
   (rooms) for some units; `FiabilidadeGeo` `Fiável`, the label, instead of

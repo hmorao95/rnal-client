@@ -228,7 +228,7 @@ def sql_text(value: object) -> str:
     if isinstance(plain, float) and math.isfinite(plain):
         # A column of whole numbers with a missing one among them holds decimals.
         return repr(int(plain) if plain.is_integer() else plain)
-    if isinstance(plain, dt.date) and plain is not pd.NaT:
+    if plain is not pd.NaT and isinstance(plain, dt.date):
         day = plain.date() if isinstance(plain, dt.datetime) else plain
         return f"DATE '{day.isoformat()}'"
     if isinstance(plain, str):
@@ -290,7 +290,7 @@ def _literal(value: object, *, dated: bool) -> str:
     if dated and isinstance(value, str):
         days_of(value)  # refuses a day that can be read in two ways
         value = pd.Timestamp(value.strip())
-    if not isinstance(value, dt.datetime) or value is pd.NaT:
+    if value is pd.NaT or not isinstance(value, dt.datetime):
         return sql_text(value)
     moment = pd.Timestamp(value)
     if moment.tz is not None or moment != moment.floor("s"):

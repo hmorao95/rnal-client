@@ -217,7 +217,7 @@ grouped statistics, where clauses, every page of the AL layer).
   but the AL registrations since 2019 (read on 25 December 2026) keep the same
   hours in summer and in winter: the nightly batch starts at 00:00, and those
   of office hours are made at about 13:40 on average. `DataRegisto` has a time of day, to the second;
-  only 10,818 of 111,681 are at midnight. The earliest is 1900-01-01: 496 AL
+  only 10,818 of 111,681 are at midnight. The earliest is 1900-01-01: 495 AL
   records are dated before 2000, placeholders.
 - **Units leave the AL layer** without a trace: 111,703 records on 19 December
   2026, 111,681 on 25 December, 122 of them registered since the 20th, so at
