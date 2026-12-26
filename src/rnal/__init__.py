@@ -13,7 +13,7 @@ from rnal.exceptions import BlockedError, QueryError, RnalError, RnalHTTPError
 from rnal.registries import REGISTRIES, Registry, RegistryName
 
 # Keep in sync with [project.version] in pyproject.toml and CITATION.cff.
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # __all__ defines the supported API and what `from rnal import *` exposes.
 __all__ = [
