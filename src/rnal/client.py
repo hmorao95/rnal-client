@@ -65,6 +65,9 @@ _DATES = frozenset({"esriFieldTypeDate", "esriFieldTypeDateOnly"})
 # Fields of the layer that are not data: the map geometry.
 _SKIPPED = frozenset({"esriFieldTypeGeometry"})
 
+# The record number of every layer: unique, and the order of the pages.
+_ID = "OBJECTID"
+
 # The published position: "37,0657 ; -7,8270" (decimal commas).
 _LATLONG = "LatLong"
 
@@ -315,13 +318,41 @@ class RnalClient(BaseClient):
             text = " ".join(html.unescape(plain).split())
             raise RnalHTTPError(resp.status_code, resp.url.split("?", 1)[0], text[:200])
 
-    def _get(self, path: str, params: dict[str, str], label: str) -> dict[str, Any]:
+    @override
+    def _cacheable(self, resp: requests.Response) -> bool:
+        """Keep only whole answers in the disk cache.
+
+        ArcGIS sends its errors with HTTP 200, so they pass :meth:`_check`. The
+        first page of a longer answer is asked for again with the others:
+        records leave the registry, and an old page would bring them back.
+
+        Args:
+            resp: The answer.
+
+        Returns:
+            Whether the answer is data and no other page follows it.
+        """
+        try:
+            data = json.loads(resp.content.decode("utf-8-sig"))
+        except ValueError:
+            return False
+        return (
+            isinstance(data, dict)
+            and "error" not in data
+            and not data.get("exceededTransferLimit")
+            and len(data.get("features") or []) < PAGE_SIZE
+        )
+
+    def _get(
+        self, path: str, params: dict[str, str], label: str, *, cache: bool = True
+    ) -> dict[str, Any]:
         """Send a GET through the throttle, the retries and the cache.
 
         Args:
             path: The path below :data:`ROOT`.
             params: The query parameters (``f=json`` is added).
             label: The request's name, for logs and messages.
+            cache: Whether to use the disk cache, if the client has one.
 
         Returns:
             The decoded JSON object.
@@ -331,7 +362,7 @@ class RnalClient(BaseClient):
             RnalError: If the answer is not a JSON object.
         """
         resp = self._send(
-            "GET", path, params={**params, "f": "json"}, label=label, cache=True
+            "GET", path, params={**params, "f": "json"}, label=label, cache=cache
         )
         try:
             data = json.loads(resp.content.decode("utf-8-sig"))
@@ -481,7 +512,7 @@ class RnalClient(BaseClient):
         """Fetch a registry's records, as a typed frame.
 
         Records are asked for in pages of :data:`PAGE_SIZE`, in the order of
-        ``OBJECTID``.
+        ``OBJECTID``. Records of more than one page are never cached.
 
         Args:
             filters: Field to a value or a list of values, compared on the
@@ -511,34 +542,49 @@ class RnalClient(BaseClient):
         Raises:
             ValueError: For a bad argument (a bound that cannot be read,
                 ``start`` after ``end``, a filter that is not a field name).
-            RnalError: If the server sends more pages than any registry
-                holds.
+            RnalError: If a page brings no new record though more were due, or
+                the server sends more pages than any registry holds.
         """  # ruff: ignore[extraneous-docstring-exception] - ValueError comes from the where builder
         reg = registry_of(registry)
         clause = _query_where(reg, filters, start, end, where)
-        out_fields = ",".join(_names(fields) or ["*"])
+        names = _names(fields) or ["*"]
+        # Each page starts after the last OBJECTID of the one before. Counting the
+        # records already read (resultOffset) would skip some when others have left
+        # the registry in between.
+        added = not {"*", _ID.lower()} & {n.lower() for n in names}
+        out_fields = ",".join([*names, _ID] if added else names)
         rows: list[dict[str, Any]] = []
         definitions: list[dict[str, Any]] = []
+        last: int | None = None
+        more = False
         for _page in range(_MAX_PAGES):
             data = self._get(
                 f"{reg.layer}/query",
                 {
-                    "where": clause,
+                    "where": clause if last is None else f"{clause} AND {_ID} > {last}",
                     "outFields": out_fields,
                     "returnGeometry": "false",
-                    "orderByFields": "OBJECTID",
-                    "resultOffset": str(len(rows)),
+                    "orderByFields": _ID,
+                    "resultOffset": "0",
                     "resultRecordCount": str(PAGE_SIZE),
                 },
                 f"{reg.name} records from {len(rows)}",
+                cache=last is None,
             )
             definitions = data.get("fields") or definitions
             batch = [f.get("attributes") or {} for f in data.get("features") or []]
             rows.extend(batch)
-            if not batch or (
-                len(batch) < PAGE_SIZE and not data.get("exceededTransferLimit")
-            ):
+            due, more = more, bool(data.get("exceededTransferLimit"))
+            if len(batch) < PAGE_SIZE and not more and (batch or not due):
                 break
+            newest = batch[-1].get(_ID) if batch else None
+            if not isinstance(newest, int) or (last is not None and newest <= last):
+                msg = (
+                    f"{_SOURCE} kept sending pages without a new record; stopped after "
+                    f"{len(rows)}, as others could be missing. Try again later."
+                )
+                raise RnalError(msg)
+            last = newest
         else:
             msg = f"{_SOURCE} kept sending pages after {_MAX_PAGES}; stopped."
             raise RnalError(msg)
@@ -546,6 +592,8 @@ class RnalClient(BaseClient):
             definitions = [
                 f for f in self._layer(reg).get("fields") or [] if out_fields == "*"
             ]
+        if added:
+            definitions = [d for d in definitions if d.get("name") != _ID]
         frame = _typed(rows, definitions)
         return to_polars(frame, self.distribution) if as_polars else frame
 

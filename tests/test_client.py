@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from urllib.parse import parse_qsl, urlsplit
 
 import pandas as pd
 import polars as pl
 import pytest
+import requests
 import responses
 
 from rnal import (
@@ -206,12 +208,32 @@ def test_records_pages(client, monkeypatch):
     frame = client.records(
         {"Modalidade": ["Moradia", "Apartamento"]}, fields=["NrRNAL", "Concelho"]
     )
-    assert frame["OBJECTID"].tolist() == [1, 2, 3, 4, 5]
-    offsets = [q["resultOffset"] for q in sent()]
-    assert offsets == ["0", "2", "4"]
+    assert frame["NrRNAL"].tolist() == [1001, 1002, 1003, 1004, 1005]
+    first = "Modalidade IN ('Moradia', 'Apartamento')"
+    assert [q["where"] for q in sent()] == [
+        first,
+        f"{first} AND OBJECTID > 2",
+        f"{first} AND OBJECTID > 4",
+    ]
+    assert {q["resultOffset"] for q in sent()} == {"0"}
     assert {q["resultRecordCount"] for q in sent()} == {"2"}
-    assert sent()[0]["outFields"] == "NrRNAL,Concelho"
-    assert sent()[0]["where"] == "Modalidade IN ('Moradia', 'Apartamento')"
+
+
+@pytest.mark.parametrize(
+    ("fields", "asked", "returned"),
+    [
+        (["NrRNAL", "Concelho"], "NrRNAL,Concelho,OBJECTID", False),
+        ("objectid,NrRNAL", "objectid,NrRNAL", True),
+        (None, "*", True),
+    ],
+)
+@responses.activate
+def test_object_id_is_returned_only_when_asked_for(client, fields, asked, returned):
+    """The pages need ``OBJECTID``; the frame has it only if the caller wants it."""
+    add_query(query_answer([al_record(1)]))
+    frame = client.records(fields=fields)
+    assert sent()[0]["outFields"] == asked
+    assert ("OBJECTID" in frame.columns) is returned
 
 
 @responses.activate
@@ -219,9 +241,30 @@ def test_records_server_limit_below_page(client, monkeypatch):
     """A short page flagged as exceeding the limit is not the last one."""
     monkeypatch.setattr(client_module, "PAGE_SIZE", 3)
     add_query(query_answer([al_record(1)], exceeded=True))
-    add_query(query_answer([]))
-    assert len(client.records()) == 1
+    add_query(query_answer([al_record(2)]))
+    assert len(client.records()) == 2
     assert len(sent()) == 2
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [([1, 2], True), ([], False)],
+        [([1, 2], True), ([], True)],
+        [([], True)],
+        [([1, 2], True), ([1, 2], True)],
+    ],
+    ids=["empty", "empty and marked", "first empty", "repeated"],
+)
+@responses.activate
+def test_records_page_without_a_new_record(client, monkeypatch, pages):
+    """A page without a new record, though more were due, is not the end."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 2)
+    for ids, exceeded in pages:
+        add_query(query_answer([al_record(n) for n in ids], exceeded=exceeded))
+    with pytest.raises(RnalError, match="without a new record"):
+        client.records()
+    assert len(sent()) == len(pages)
 
 
 @responses.activate
@@ -232,6 +275,98 @@ def test_records_too_many_pages(client, monkeypatch):
     add_query(query_answer([al_record(1)]))
     with pytest.raises(RnalError, match="kept sending pages"):
         client.records()
+
+
+@responses.activate
+def test_records_pages_beyond_the_most(client, monkeypatch):
+    """New records without end are cut off too."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 1)
+    monkeypatch.setattr(client_module, "_MAX_PAGES", 2)
+    add_query(query_answer([al_record(1)]))
+    add_query(query_answer([al_record(2)]))
+    with pytest.raises(RnalError, match="kept sending pages after 2"):
+        client.records()
+
+
+class Layer:
+    """A made-up layer that pages as ArcGIS does and can change between pages."""
+
+    def __init__(self, size):
+        """Fill the layer with records 1 to ``size``."""
+        self.ids = list(range(1, size + 1))
+        # What happens before the request of this number (1, 2...) is answered.
+        self.before = {}
+        self.requests = 0
+        responses.add_callback(responses.GET, f"{AL}/query", callback=self.answer)
+
+    def answer(self, request):
+        """Answer a query for records or for their count."""
+        self.requests += 1
+        self.before.get(self.requests, lambda: None)()
+        query = dict(parse_qsl(urlsplit(request.url).query))
+        last = query["where"].partition("OBJECTID > ")[2]
+        ids = [n for n in self.ids if n > int(last or 0)]
+        start, size = int(query["resultOffset"]), int(query["resultRecordCount"])
+        page = ids[start : start + size]
+        fields = [{"name": "OBJECTID", "type": "esriFieldTypeOID"}]
+        records = [{"OBJECTID": n} for n in page]
+        answer = query_answer(records, fields, exceeded=start + size < len(ids))
+        return 200, {"Content-Type": "application/json"}, json.dumps(answer)
+
+    def remove(self, *ids):
+        """Take records out of the layer."""
+        self.ids = [n for n in self.ids if n not in ids]
+
+
+def _dropped():
+    """Drop the connection."""
+    raise requests.ConnectionError
+
+
+@responses.activate
+def test_records_that_leave_between_pages(client, monkeypatch):
+    """Records that leave the registry during a download hide no others."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 10)
+    layer = Layer(49)
+    layer.before[3] = lambda: layer.remove(3, 5, 7, 12, 18)
+    found = client.records()["OBJECTID"].tolist()
+    assert found == list(range(1, 50))
+    assert layer.requests == 5
+
+
+@responses.activate
+def test_cache_after_an_interrupted_download(tmp_path, monkeypatch):
+    """A download begun again mixes no old pages with new ones."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 10)
+    layer = Layer(50)
+    layer.before[3] = _dropped
+    with RnalClient(cache_dir=tmp_path, max_retries=0) as client:
+        with pytest.raises(requests.ConnectionError):
+            client.records()
+        layer.remove(3, 5, 7, 12, 18)
+        assert client.records()["OBJECTID"].tolist() == layer.ids
+    assert layer.requests == 3 + 5
+
+
+@pytest.mark.parametrize(("size", "again"), [(9, 0), (10, 2), (11, 2)])
+@responses.activate
+def test_only_whole_answers_are_cached(tmp_path, monkeypatch, size, again):
+    """Records of one page are kept; a page that another one follows is not."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 10)
+    layer = Layer(size)
+    with RnalClient(cache_dir=tmp_path) as client:
+        assert len(client.records()) == size
+        first = layer.requests
+        assert len(client.records()) == size
+    assert layer.requests - first == again
+
+
+@responses.activate
+def test_requests_for_the_whole_registry(client):
+    """The page size of the client takes 111,703 records in twelve requests."""
+    layer = Layer(111_703)
+    assert len(client.records(fields="OBJECTID")) == 111_703
+    assert layer.requests == 12
 
 
 @responses.activate
@@ -531,6 +666,27 @@ def test_cache(tmp_path):
         with RnalClient(cache_dir=tmp_path) as client:
             assert client.count() == 7
     assert len(sent()) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"code": 500, "message": "Error performing query operation"}},
+        '{"count": 11',
+        "[1, 2]",
+    ],
+    ids=["error object", "cut short", "list"],
+)
+@responses.activate
+def test_errors_are_not_cached(tmp_path, body):
+    """A passing error sent with HTTP 200 is asked again, not repeated."""
+    add_query(body)
+    add_query({"count": 7})
+    with RnalClient(cache_dir=tmp_path) as client:
+        with pytest.raises(RnalError):
+            client.count()
+        assert [client.count(), client.count()] == [7, 7]
+    assert len(sent()) == 2
 
 
 def test_page_size():

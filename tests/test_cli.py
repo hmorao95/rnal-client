@@ -137,7 +137,7 @@ def test_records():
     """``records`` prints the records as CSV."""
     add_query(query_answer([al_record(1)]))
     out = main(["records", "--fields", "NrRNAL,Concelho", "--where", "NrUtentes > 1"])
-    assert out.splitlines()[0].startswith("OBJECTID,NrRNAL")
+    assert out.splitlines()[0].startswith("NrRNAL,")
     assert sent()[0]["where"] == "(NrUtentes > 1)"
 
 
