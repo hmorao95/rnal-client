@@ -33,6 +33,30 @@ def test_filters_parsing():
         _filters("Concelho")
 
 
+@pytest.mark.parametrize(
+    "filters",
+    ["Concelho=Vila A;Concelho=Vila B", "Concelho=Vila A|Vila B; CONCELHO =Vila C"],
+)
+def test_field_given_twice(filters):
+    """A field given twice is refused: only its last value would be used."""
+    with pytest.raises(ValueError, match=r"(?i)concelho twice.*concelho=a\|b"):
+        _filters(filters)
+
+
+@responses.activate
+def test_no_empty_line_after_the_csv(capsys):
+    """Fire ends the output with a line break; the CSV brings none of its own."""
+    add_layer()
+    add_query({"features": [{"attributes": {"Concelho": "Vila", "records": 1}}]})
+    add_query(query_answer([al_record(1)]))
+    main(["fields"])
+    main(["counts", "Concelho"])
+    main(["records", "--fields", "Concelho"])
+    lines = capsys.readouterr().out.split("\n")
+    assert lines.count("") == 1
+    assert not lines[-1]
+
+
 @responses.activate
 def test_fields():
     """``fields`` prints the field descriptions as CSV."""
@@ -106,7 +130,7 @@ def test_counts_et():
         url=ET,
     )
     out = main(["--registry", "et", "counts", "NUTSII"])
-    assert out == "NUTSII,records,NrUnidAloj,NrCamasFixas\nNorte,1,2,3\n"
+    assert out == "NUTSII,records,NrUnidAloj,NrCamasFixas\nNorte,1,2,3"
 
 
 @responses.activate
@@ -128,7 +152,7 @@ def test_counts_projects():
         url=PROJECTS,
     )
     out = main(["--registry", "projects", "counts", "NUTSII", "--start", "2024"])
-    assert out == "NUTSII,records,NovasUnidAloj,NovasCamas\nNorte,2,30,60\n"
+    assert out == "NUTSII,records,NovasUnidAloj,NovasCamas\nNorte,2,30,60"
     assert "DataDespachoSuperior >= DATE '2024-01-01'" in sent()[0]["where"]
 
 
