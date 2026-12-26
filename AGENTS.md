@@ -267,7 +267,10 @@ grouped statistics, where clauses, every page of the AL layer).
 - **Bounds**: `start` and `end` take days or periods and select on
   `Registry.date_field`. `days_of` reads them, with wrapkit's `period_start`
   and `period_end`, and refuses text with two readings (`01/11/2026`, which
-  pandas takes for 11 January).
+  pandas takes for 11 January). wrapkit from 0.11.10 on refuses more than
+  before, so `days_of` hands it a day such as `10:00 30/11/2026` with its year
+  first, and gives one message of its own for every refusal: every wrapkit
+  version allowed here must read and refuse the same text.
 - **Cache**: off by default (`cache_dir=None`). A caller opts in with a folder
   or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/rnal`); six-hour TTL. Keep
   the default off. `_cacheable` keeps errors and pages that others follow out

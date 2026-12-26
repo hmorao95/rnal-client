@@ -19,6 +19,7 @@ server (``https://geo.turismodeportugal.pt/server/rest/services/TDP``):
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import math
 import re
@@ -117,16 +118,27 @@ _DATE_FIELDS = frozenset(
 )
 
 # A day in numbers with its year last. pandas takes the month first where it can:
-# 05/06/2024, 5 June as days are written in Portugal, would be 6 May.
-_YEAR_LAST = re.compile(r"(\d{1,2})[-/. ]+(\d{1,2})[-/. ]+\d")
+# 05/06/2024, 5 June as days are written in Portugal, would be 6 May. A time or a
+# weekday may come before it; the seconds of a time are none of its figures.
+_YEAR_LAST = re.compile(r"(?<![\d:])(\d{1,2})[-/., ]+(\d{1,2})[-/., ]+(\d{4})(?!\d)")
 
 # Text that pandas takes for one day though it is none: a quarter written first
-# (3Q2024) or with a T for "trimestre" (2024-T2, read as February), an unfinished
-# date (2024-) and two days (2024-06-15/2024-06-20).
+# (3Q2024) or with a T for "trimestre" (2024-T2, read as February), any other
+# number with a letter (M6 2024, 02-M-2024, 2024-S1, 2024-6M; 2024-Q2 and 2024-M06 are
+# read), a month and year in five or six figures (112026), an unfinished date (2024-)
+# and two days (2024-06-15/2024-06-20). A weekday may come before each.
 _NOT_A_DAY = re.compile(
-    r"\d?[QT]\d?\W?\d{4}|\d{4}\W?\d?T\d?$|\d{4}\W+$|"
-    r"\d{4}\D\d{1,2}\D\d{1,2}(?![\dTZ]|$|\s+\d{1,2}:)",
+    r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\W+)?(?:"
+    r"\d{0,2}\W?[A-Z]\d{0,2}\W?\d{4}|\d{4}\W?\d{0,2}[A-LN-PR-Z]\d{0,2}$|"
+    r"\d{4}T?\W*\d{1,2}\s?[AP]?M$|(?!19|20)\d{6}(?!\d)|\d{5}(?!\d)|\d{4}[^\w-]M\d+$|\d{4}\W+$|"
+    r"\d{4}\D\d{1,2}\D\d{1,2}(?![\dTZ]|$|\s+\d{1,2}:))",
     re.IGNORECASE,
+)
+
+# A day in eight figures. After a weekday (Monday 20240615) wrapkit reads it before
+# 0.11.10 only.
+_EIGHT_FIGURES = re.compile(
+    r"(?<![\d:.])((?:19|20)\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?=\s|$)"
 )
 
 # A time of day in the text of a date: 2024-06-15 18:30, 20240615T1830.
@@ -169,19 +181,26 @@ def days_of(value: object) -> tuple[dt.date, dt.date]:
             be read in two ways (``05/06/2024``; ``30/06/2024`` cannot).
     """
     text = str(value).strip()
-    parts = _YEAR_LAST.match(text)
-    numbers = {int(n) for n in parts.groups()} if parts else {0}
-    # Two different numbers up to 12 can each be the month.
-    clear = len(numbers) == 1 or max(numbers) > 12  # ruff: ignore[magic-value-comparison] - months
-    if clear and not _NOT_A_DAY.match(text):
+    label = _EIGHT_FIGURES.sub(r"\1-\2-\3", text)
+    clear = not _NOT_A_DAY.match(text)
+    if parts := _YEAR_LAST.search(text):
+        month, day = sorted((int(parts[1]), int(parts[2])))
+        # Two different numbers up to 12 can each be the month.
+        clear = clear and (month == day or day > 12)  # ruff: ignore[magic-value-comparison] - months
+        # The year first: wrapkit from 0.11.10 on refuses 10:00 30/11/2026, but
+        # not 10:00 2026-11-30.
+        iso = f"{parts[3]}-{month:02}-{day:02}"
+        label = f"{text[: parts.start()]}{iso}{text[parts.end() :]}"
+    # Versions of wrapkit differ in what they refuse and in what they say.
+    with contextlib.suppress(ValueError):
         # period_end gives the day after a year, quarter or month, but a day as it
         # is. Only the days are compared: "today" gives two instants.
-        first, after = period_start(text).date(), period_end(text).date()
+        first, after = period_start(label).date(), period_end(label).date()
         # A year that is not in the text is a guess (24-06-15, 12:30).
-        if f"{first.year:04d}" in text or text.lower() in {"now", "today"}:
+        if clear and (f"{first.year:04d}" in text or text.lower() in {"now", "today"}):
             return first, first if after == first else after - dt.timedelta(days=1)
     msg = (
-        f"Cannot read {text!r} as one day or period in one way only: write a day "
+        f"Cannot parse {text!r} as one day or period in one way only: write a day "
         "year first, as 2024-06-15, and a quarter as 2024-Q2."
     )
     raise ValueError(msg)
