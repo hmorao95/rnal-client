@@ -23,7 +23,9 @@ from rnal import client as client_module
 from rnal.client import _end_day, _names, _position, _start_day
 from tests.conftest import (
     AL,
+    DAY,
     ET,
+    JAN_2024,
     PIP,
     PROJECTS,
     add_layer,
@@ -342,6 +344,83 @@ def test_counts_et(client):
         "NrCamasFixas",
     ]
     assert sent()[0]["groupByFieldsForStatistics"] == "NUTSII,TipologiaET"
+
+
+def _groups(rows, **types):
+    """Return a grouped answer; ``types`` gives a field's type without its prefix."""
+    return {
+        "fields": [
+            {"name": name, "type": f"esriFieldType{types.get(name, 'Integer')}"}
+            for name in rows[0]
+        ],
+        "features": [{"attributes": row} for row in rows],
+    }
+
+
+@responses.activate
+def test_counts_are_typed_as_records(client):
+    """Groups by date and by number have the types of ``records``."""
+    rows = [
+        {"DataRegisto": None, "Area": 1.5, "records": 1, "NrUtentes": 2},
+        {"DataRegisto": JAN_2024 - DAY, "Area": None, "records": 3, "NrUtentes": 4},
+        {"DataRegisto": -DAY, "Area": 2.0, "records": 5, "NrUtentes": 6},
+    ]
+    add_query(_groups(rows, DataRegisto="Date", Area="Double"))
+    add_query(query_answer([al_record(1)]))
+    frame = client.counts("DataRegisto,Area")
+    records = client.records()
+    assert frame["DataRegisto"].dtype == records["DataRegisto"].dtype
+    assert frame["Area"].dtype == records["Area"].dtype
+    assert frame["DataRegisto"].tolist() == [
+        pd.Timestamp("1969-12-31"),
+        pd.Timestamp("2023-12-31"),
+        pd.NaT,
+    ]
+    assert frame["records"].tolist() == [5, 3, 1]
+
+
+@pytest.mark.parametrize("field", ["NrUtentes", "nrutentes"])
+@responses.activate
+def test_counts_by_capacity(client, field):
+    """A capacity field to group by is not summed too: the server refuses that."""
+    add_query(_groups([{field: 4, "records": 7}, {field: 2, "records": 5}]))
+    frame = client.counts(field)
+    assert frame.columns.tolist() == [field, "records"]
+    assert frame[field].dtype == "Int64"
+    assert dict(zip(frame[field], frame["records"], strict=True)) == {2: 5, 4: 7}
+    statistics = json.loads(sent()[0]["outStatistics"])
+    assert [s["outStatisticFieldName"] for s in statistics] == ["records"]
+
+
+@responses.activate
+def test_counts_by_one_of_two_capacities(client):
+    """The other capacity field is still summed."""
+    row = {"NrUnidAloj": 10, "records": 2, "NrCamasFixas": 45}
+    add_query(_groups([row]), url=ET)
+    frame = client.counts("NrUnidAloj", registry="et")
+    assert frame.to_dict("records") == [row]
+
+
+@responses.activate
+def test_counts_add_up_groups_equal_after_trimming(client):
+    """Groups that differ only in outer spaces are one group, as in ``records``."""
+    rows = [
+        {"Concelho": " Vila", "Modalidade": "A", "records": 1, "NrUtentes": 4},
+        {"Concelho": "Outra ", "Modalidade": "A", "records": 7, "NrUtentes": None},
+        {"Concelho": "Vila", "Modalidade": "A", "records": 393, "NrUtentes": 900},
+        {"Concelho": "Vila", "Modalidade": "B", "records": 2, "NrUtentes": 3},
+        {"Concelho": "Outra", "Modalidade": "A", "records": 1, "NrUtentes": None},
+        {"Concelho": None, "Modalidade": "A", "records": 6, "NrUtentes": 5},
+        {"Concelho": "Vila ", "Modalidade": "A", "records": 1, "NrUtentes": None},
+    ]
+    add_query(_groups(rows, Concelho="String", Modalidade="String"))
+    frame = client.counts(["Concelho", "Modalidade"])
+    assert frame.columns.tolist() == ["Concelho", "Modalidade", "records", "NrUtentes"]
+    assert frame["Concelho"].tolist()[:3] == ["Outra", "Vila", "Vila"]
+    assert frame["Concelho"].isna().tolist() == [False, False, False, True]
+    assert frame["records"].tolist() == [8, 395, 2, 6]
+    assert frame["NrUtentes"].tolist() == [pd.NA, 904, 3, 5]
+    assert frame["NrUtentes"].dtype == "Int64"
 
 
 def test_counts_need_a_group(client):

@@ -155,6 +155,28 @@ def _position(text: object) -> tuple[float | None, float | None]:
         return None, None
 
 
+def _typed_column(column: pd.Series[Any], kind: object) -> pd.Series[Any]:
+    """Type one column by its field's ArcGIS type.
+
+    Args:
+        column: The values as sent.
+        kind: The type (``esriFieldTypeDate``...); text if unknown.
+
+    Returns:
+        Whole numbers as ``Int64``, decimals as ``float64``, dates as datetimes,
+        anything else as it is, text trimmed.
+    """
+    if kind in _INTEGERS:
+        return pd.to_numeric(column, errors="coerce").astype("Int64")
+    if kind in _DECIMALS:
+        return pd.to_numeric(column, errors="coerce").astype("float64")
+    if kind in _DATES:
+        # Missing values stay out: pandas 2.2 fails on them in some runs.
+        millis = pd.to_numeric(column, errors="coerce").dropna()
+        return pd.to_datetime(millis, unit="ms").reindex(column.index)
+    return column.map(lambda v: v.strip() if isinstance(v, str) else v).astype(object)
+
+
 def _typed(
     rows: list[dict[str, Any]], fields: Sequence[dict[str, Any]]
 ) -> pd.DataFrame:
@@ -174,18 +196,8 @@ def _typed(
     names = [str(f["name"]) for f in kept]
     frame = pd.DataFrame.from_records(rows, columns=names)
     for spec in kept:
-        name, kind = str(spec["name"]), spec.get("type")
-        column = frame[name]
-        if kind in _INTEGERS:
-            frame[name] = pd.to_numeric(column, errors="coerce").astype("Int64")
-        elif kind in _DECIMALS:
-            frame[name] = pd.to_numeric(column, errors="coerce").astype("float64")
-        elif kind in _DATES:
-            millis = pd.to_numeric(column, errors="coerce")
-            frame[name] = pd.to_datetime(millis, unit="ms")
-        else:
-            frame[name] = column.map(lambda v: v.strip() if isinstance(v, str) else v)
-            frame[name] = frame[name].astype(object)
+        name = str(spec["name"])
+        frame[name] = _typed_column(frame[name], spec.get("type"))
     if _LATLONG in frame.columns:
         pairs = [_position(v) for v in frame[_LATLONG]]
         frame["latitude"] = pd.Series([p[0] for p in pairs], dtype="float64")
@@ -613,10 +625,12 @@ class RnalClient(BaseClient):
 
         Returns:
             One row per group, sorted by the group fields: the group fields,
-            ``records`` (the count) and the summed capacity: ``NrUtentes``
-            (guests, AL), ``NrUnidAloj`` and ``NrCamasFixas`` (units and
-            beds, ET), or ``NovasUnidAloj`` and ``NovasCamas`` (new units
-            and beds, projects and prior requests), all ``Int64``.
+            typed as in :meth:`records`, ``records`` (the count) and the
+            summed capacity: ``NrUtentes`` (guests, AL), ``NrUnidAloj`` and
+            ``NrCamasFixas`` (units and beds, ET), or ``NovasUnidAloj`` and
+            ``NovasCamas`` (new units and beds, projects and prior requests),
+            all ``Int64``. A capacity field that is also a group field is not
+            summed. Groups that differ only in outer spaces are one group.
 
         Raises:
             ValueError: If no field is given to group by.
@@ -627,6 +641,10 @@ class RnalClient(BaseClient):
             raise ValueError(msg)
         reg = registry_of(registry)
         clause = _query_where(reg, filters, start, end, where)
+        # The server refuses a sum named as a group field; such a sum is only the
+        # group's value times its records.
+        grouped = {name.lower() for name in groups}
+        capacity = [f for f in reg.capacity_fields if f.lower() not in grouped]
         statistics = [
             {
                 "statisticType": "count",
@@ -635,7 +653,7 @@ class RnalClient(BaseClient):
             }
         ] + [
             {"statisticType": "sum", "onStatisticField": f, "outStatisticFieldName": f}
-            for f in reg.capacity_fields
+            for f in capacity
         ]
         data = self._get(
             f"{reg.layer}/query",
@@ -649,12 +667,15 @@ class RnalClient(BaseClient):
             f"{reg.name} counts by {','.join(groups)}",
         )
         rows = [f.get("attributes") or {} for f in data.get("features") or []]
-        columns = [*groups, "records", *reg.capacity_fields]
-        frame = pd.DataFrame.from_records(rows, columns=columns)
-        for name in columns[len(groups) :]:
-            frame[name] = pd.to_numeric(frame[name], errors="coerce").astype("Int64")
-        for name in groups:
-            frame[name] = frame[name].astype(object)
+        kinds = {f.get("name"): f.get("type") for f in data.get("fields") or []}
+        kinds |= dict.fromkeys(["records", *capacity], "esriFieldTypeInteger")
+        frame = pd.DataFrame.from_records(rows, columns=[*groups, "records", *capacity])
+        for name in frame.columns:
+            frame[name] = _typed_column(frame[name], kinds.get(name))
+        if frame.duplicated(groups).any():
+            # Groups that differed only in outer spaces. Adding up is right for the
+            # count and the sums, the only statistics asked for.
+            frame = frame.groupby(groups, dropna=False, as_index=False).sum(min_count=1)
         return frame.sort_values(groups, kind="stable", ignore_index=True)
 
     # ------------------------------------------------------------------ #
