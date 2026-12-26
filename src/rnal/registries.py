@@ -4,8 +4,8 @@ Turismo de Portugal publishes its registries as layers of an ArcGIS map
 server (``https://geo.turismodeportugal.pt/server/rest/services/TDP``):
 
 - ``al``: the Registo Nacional de Alojamento Local (RNAL), short-term
-  rental units (apartments, houses, rooms, guest houses, hostels), layer
-  ``OpenData_AL/MapServer/6``;
+  rental units registered today (apartments, houses, rooms, guest houses,
+  hostels), layer ``OpenData_AL/MapServer/6``;
 - ``et``: the Registo Nacional dos Empreendimentos Turísticos (RNET),
   tourist establishments open today (hotels, apartment hotels, rural and
   country houses, campsites...), layer ``OpenData_ETExistentes/MapServer/0``;

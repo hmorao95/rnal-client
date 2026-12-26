@@ -28,8 +28,9 @@ Layout:
     retries, the disk cache and the throttle. Also the paging, the typing by field
     definitions (`_typed`) and the date bounds.
   - `registries.py`: the frozen dataclass `Registry`, the four registries
-    (`REGISTRIES`), `registry_of`, and the building of `where` clauses
-    (`sql_text`, `where_clause`).
+    (`REGISTRIES`), `registry_of`, the reading of days and periods
+    (`days_of`) and the building of `where` clauses (`sql_text`,
+    `where_clause`).
   - `exceptions.py`: `RnalError` and its subclasses.
   - `cli.py`: the Fire CLI (`RnalCLI`; `main`, which returns the command's
     value for callers and tests; `cli`, the console-script entry point
@@ -49,7 +50,8 @@ Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 from PyPI (`wrapkit>=0.11,<0.12` in `pyproject.toml`): the client base class
 (`wrapkit.client.BaseClient`), the package logger and CLI logging, the CLI
 runner (`wrapkit.cli.run`) with `as_text` and `set_parse_fns`, the period
-bounds (`wrapkit.frames.period_start`, `period_end`), the disk cache,
+bounds (`wrapkit.frames.period_start`, `period_end`, behind `days_of`), the
+disk cache,
 retries, the throttle and the User-Agent, polars conversion and every file
 write (`wrapkit.io.write_frame`; write files only through it). Fix shared
 bugs there, release it to PyPI, then raise the bound here. These stay here:
@@ -134,7 +136,9 @@ grouped statistics, where clauses, every page of the AL layer).
   it. 429, 500, 502, 503 and 504 are retried with backoff.
 - **Refused queries** come back with HTTP 200 and `{"error": {"code": 400,
   "message": "Failed to execute query.", "details": []}}` (an unknown field
-  in `where`, for example); `_get` raises `QueryError`.
+  in `where`, for example); `_get` raises `QueryError`. A grouped query with
+  a sum named as one of its group fields is refused too ("Unable to complete
+  operation."), so `counts` leaves that sum out.
 - `BlockedError` is raised for an HTML answer; none was seen. Never add code
   that tries to get past a block. The client sends only the requests a user
   asks for; do not add crawling (fetching other layers unprompted).
@@ -161,9 +165,9 @@ grouped statistics, where clauses, every page of the AL layer).
   `Moradia`, `Apartamento`, `EstabelecimentoHospedagem`,
   `EstabelecimentoHospedagemHostel`; the data also hold `Quartos`, not in
   the code list), `NrUtentes`, `Endereco` (trailing spaces), `CodigoPostal`,
-  `LOCALIDADE`, `LatLong` (`"37,0657 ; -7,8270"`, decimal commas in old
+  `LOCALIDADE`, `LatLong` (`"40,1234 ; -8,1234"`, decimal commas in old
   records and points in new ones), `FiabilidadeGeo` (coded: `Fiavel`,
-  `PoucoFiavel`, `NaoFiavel`), `DTMNFR` (six-digit parish code, text),
+  `PoucoFiavel`, `NaoFiavel`; 583 records hold the label `Fiável`), `DTMNFR` (six-digit parish code, text),
   `Freguesia`, `Concelho`, `Distrito`, `NUTSIII`, `NUTSII`, `ERT`,
   `SeloCleanSafe` (`Sim`/`Não`).
 - **ET:** `OpenData_ETExistentes/MapServer/0` ("ET Existentes"), 5,726
@@ -175,7 +179,10 @@ grouped statistics, where clauses, every page of the AL layer).
   `5`), counts of units, beds, rooms, suites, apartments, houses and
   campers, facilities (`CampoGolfe`, `SPA`, `SalasReunioes`...),
   `DataTituloValAbert` (a date, though labelled "Ano de abertura"),
-  `Website`, `Email`, and the same address and area fields as AL.
+  `Website`, `Email`, and the same address and area fields as AL. Two
+  positions have no semicolon (`"40,1234-8,1234"`); `Categoria` is `Sem
+  atribuição de ` for 120 campsites, and `FiabilidadeGeo` `Pouco Fiável` for
+  3 establishments.
 - **Projects** (`registry="projects"`): `OpenData_ET_PF/MapServer/1`
   ("Projetos de ET com Parecer Favorável do TdP"), 1,515 records, polygon
   geometry, not asked for; **prior requests** (`registry="pip"`):
@@ -184,7 +191,7 @@ grouped statistics, where clauses, every page of the AL layer).
   `AlteracoesETClass` (`Sim`/`Não`/`Buffer`: an alteration of an existing
   establishment), `NovasUnidAloj` and `NovasCamas` (units and beds the
   project adds; negative for some alterations), `DataDespachoSuperior`
-  (the decision, at midnight UTC; 2006-03-28 to 2026-12-14 for projects,
+  (the decision, nearly always at midnight; 2006-03-28 to 2026-12-14 for projects,
   from 2015 for prior requests; 14 projects without one), `IntegraCT` and
   `DesignacaoCT` (a tourist complex). `NrRNET` is often null or `-`. The
   layer holds decisions back to 2006 (94 projects decided in 2009), so it
@@ -199,11 +206,22 @@ grouped statistics, where clauses, every page of the AL layer).
   all fields was 11.5 MB and took under two seconds. `returnCountOnly=true`
   gives `{"count": n}`. `groupByFieldsForStatistics` with `outStatistics`
   (JSON list of `count`/`sum`...) gives grouped totals in one request.
-- **Where clauses:** string equality is case-insensitive (`Concelho =
-  'lisboa'` matches `Lisboa`); `IN (...)`, `DATE 'YYYY-MM-DD'` literals and
-  quotes doubled inside strings work.
-- **Dates** are milliseconds since 1970 in UTC. The earliest `DataRegisto`
-  is 1900-01-01: 496 AL records are dated before 2000, placeholders.
+- **Where clauses:** string equality ignores case and accents (`Concelho =
+  'lisboa'` matches `Lisboa`, `FiabilidadeGeo = 'Fiavel'` also `Fiável`), and
+  so does grouping, but a leading space makes another value; `IN (...)`,
+  `DATE 'YYYY-MM-DD'` literals (midnight) and quotes doubled inside strings
+  work. `TIMESTAMP 'YYYY-MM-DD hh:mm:ss'` is ArcGIS's documented form and was
+  not tried on this server.
+- **Dates** are milliseconds since 1970 that give Lisbon clock time when read
+  as UTC. The layers name no time zone (`dateFieldsTimeReference` is null),
+  but the AL registrations since 2019 (read on 25 December 2026) keep the same
+  hours in summer and in winter: the nightly batch starts at 00:00, and those
+  of office hours are made at about 13:40 on average. `DataRegisto` has a time of day, to the second;
+  only 10,818 of 111,681 are at midnight. The earliest is 1900-01-01: 496 AL
+  records are dated before 2000, placeholders.
+- **Units leave the AL layer** without a trace: 111,703 records on 19 December
+  2026, 111,681 on 25 December, 122 of them registered since the 20th, so at
+  least 144 left. Counts by registration year hold only units still there.
 
 ## Conventions
 
@@ -226,22 +244,33 @@ grouped statistics, where clauses, every page of the AL layer).
   session (`force_user_agent`). Do not name a method `_url`: `BaseClient`
   has one.
 - **Queries**: filters become `field = 'value'` or `field IN (...)` through
-  `sql_text`, which doubles quotes; filter keys must be plain names. `where` is
+  `sql_text`, which doubles quotes; filter keys must be plain names. In a
+  filter, a day is the range from its midnight to the next (`_condition`), and
+  a time a `TIMESTAMP`; `sql_text` alone writes a date as midnight, which is
+  what `start` and `end` need. `_DATE_FIELDS` names the fields whose text is
+  read as a date. `where` is
   the caller's own SQL, added in parentheses. The command line's `--filters`
   values are text: `_typed_filters` turns those of the registry's number fields
   into numbers, by the field's type, never by the value alone. Records are
-  paged by `PAGE_SIZE` in `OBJECTID` order until a short page without
-  `exceededTransferLimit`.
+  paged by `PAGE_SIZE` in `OBJECTID` order, each page after the last
+  `OBJECTID` of the one before, until a short page without
+  `exceededTransferLimit`. Never page by `resultOffset`: units that leave the
+  registry between two pages would move others out of sight.
 - **Types**: `_typed` types each column by the answer's field definitions
   (integers `Int64`, decimals `float64`, dates as datetimes, text trimmed)
-  and adds `latitude` and `longitude` from `LatLong`. Keep the server's field
-  names, order and codes; do not translate or decode them.
-- **Bounds**: `start` and `end` take days or periods (wrapkit's
-  `period_start` and `period_end`; `period_end` returns a day as it is, so
-  `_end_day` keeps that day) and select on `Registry.date_field`.
+  and adds `latitude` and `longitude` from `LatLong`; `counts` types its group
+  fields the same way (`_typed_column`). Keep the server's field names, order
+  and codes, also those outside the code lists (`Fiável`); do not translate
+  or decode them.
+- **Bounds**: `start` and `end` take days or periods and select on
+  `Registry.date_field`. `days_of` reads them, with wrapkit's `period_start`
+  and `period_end`, and refuses text with two readings (`01/11/2026`, which
+  pandas takes for 11 January).
 - **Cache**: off by default (`cache_dir=None`). A caller opts in with a folder
   or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/rnal`); six-hour TTL. Keep
-  the default off.
+  the default off. `_cacheable` keeps errors and pages that others follow out
+  of it, and `records` never caches a later page, so no result mixes pages of
+  different hours.
 - **Secrets**: none are needed.
 - **Line length**: formatter targets 88; `E501` allows up to 150.
 - **Imports**: fire is imported lazily (inside wrapkit's `run`) on purpose.

@@ -68,7 +68,7 @@ _SKIPPED = frozenset({"esriFieldTypeGeometry"})
 # The record number of every layer: unique, and the order of the pages.
 _ID = "OBJECTID"
 
-# The published position: "37,0657 ; -7,8270" (decimal commas).
+# The published position: "40,1234 ; -8,1234" (decimal commas).
 _LATLONG = "LatLong"
 
 # A position without the semicolon: "40,1234-8,1234", "40,1234, -8,1234". The
@@ -146,9 +146,8 @@ def _position(text: object) -> tuple[float | None, float | None]:
     """Read a published position.
 
     Args:
-        text: ``"37,0657410006129 ; -7,82703800016578"`` (latitude, then
-            longitude, decimal commas), the same without the semicolon, or
-            anything else.
+        text: ``"40,1234 ; -8,1234"`` (latitude, then longitude, decimal
+            commas), the same without the semicolon, or anything else.
 
     Returns:
         Latitude and longitude, or ``(None, None)`` if they cannot be read.
@@ -198,9 +197,9 @@ def _typed(
 
     Returns:
         One row per record, the fields in the server's order: whole numbers
-        as ``Int64``, decimals as ``float64``, dates as datetimes (UTC, no
-        time zone), text trimmed. A ``LatLong`` field adds ``latitude`` and
-        ``longitude`` columns.
+        as ``Int64``, decimals as ``float64``, dates as datetimes (Lisbon
+        clock time, no time zone), text trimmed. A ``LatLong`` field adds
+        ``latitude`` and ``longitude`` columns.
     """
     kept = [f for f in fields if f.get("type") not in _SKIPPED]
     names = [str(f["name"]) for f in kept]
@@ -257,8 +256,12 @@ class RnalClient(BaseClient):
     requests with a favourable opinion. See their fields with
     :meth:`fields`.
 
+    ``al`` and ``et`` hold what is registered now. Units that have left are in
+    no count, so units counted by registration year are those still there.
+
     The client keeps to :data:`RATE_LIMIT`, one request a second. Answers
-    can be cached on disk (off by default) for six hours.
+    can be cached on disk (off by default) for six hours; errors and records
+    of more than one page are not.
 
     Example:
         >>> from rnal import RnalClient
@@ -523,12 +526,17 @@ class RnalClient(BaseClient):
 
         Args:
             filters: Field to a value or a list of values, compared on the
-                server without regard to case: ``{"Concelho": "Lisboa"}``,
-                ``{"Modalidade": ["Moradia", "Apartamento"]}``. Field names
-                are those of :meth:`fields`; coded fields take the code.
+                server without regard to case or accents: ``{"Concelho":
+                "Lisboa"}``, ``{"Modalidade": ["Moradia", "Apartamento"]}``.
+                The list may be a column of a frame or an array. Field names
+                are those of :meth:`fields`; coded fields take the code. For
+                a date field, a ``date`` (or ``"2024-06-15"``) means that
+                whole day, and a ``datetime`` or ``Timestamp`` that moment,
+                in Lisbon clock time and to the second.
             registry: ``al`` (default), ``et``, ``projects`` or ``pip``.
             start: The first day kept (``2024``, ``2024-Q2``, ``2024-06``,
-                ``2024-06-15`` or a ``date``), on the registration date
+                ``2024-06-15`` or a ``date``; ``01/11/2026``, which can be
+                read in two ways, is refused), on the registration date
                 (``DataRegisto``, AL), the opening date
                 (``DataTituloValAbert``, ET) or the date of the decision
                 (``DataDespachoSuperior``, projects and prior requests).
@@ -542,8 +550,8 @@ class RnalClient(BaseClient):
 
         Returns:
             One row per record, the fields in the server's order: whole
-            numbers as ``Int64``, dates as datetimes (UTC, no time zone),
-            text trimmed. With ``LatLong``, also ``latitude`` and
+            numbers as ``Int64``, dates as datetimes (Lisbon clock time, no
+            time zone), text trimmed. With ``LatLong``, also ``latitude`` and
             ``longitude`` as floats.
 
         Raises:

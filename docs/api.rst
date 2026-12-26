@@ -42,6 +42,8 @@ Registries
 
 .. autofunction:: rnal.registries.sql_text
 
+.. autofunction:: rnal.registries.days_of
+
 Exceptions
 ----------
 
