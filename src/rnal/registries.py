@@ -4,8 +4,8 @@ Turismo de Portugal publishes its registries as layers of an ArcGIS map
 server (``https://geo.turismodeportugal.pt/server/rest/services/TDP``):
 
 - ``al``: the Registo Nacional de Alojamento Local (RNAL), short-term
-  rental units (apartments, houses, rooms, guest houses, hostels), layer
-  ``OpenData_AL/MapServer/6``;
+  rental units registered today (apartments, houses, rooms, guest houses,
+  hostels), layer ``OpenData_AL/MapServer/6``;
 - ``et``: the Registo Nacional dos Empreendimentos Turísticos (RNET),
   tourist establishments open today (hotels, apartment hotels, rural and
   country houses, campsites...), layer ``OpenData_ETExistentes/MapServer/0``;
@@ -20,14 +20,21 @@ server (``https://geo.turismodeportugal.pt/server/rest/services/TDP``):
 from __future__ import annotations
 
 import datetime as dt
+import math
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import starmap
-from typing import Literal
+from typing import Any, Literal, cast
+
+import pandas as pd
+from wrapkit.frames import period_end, period_start
 
 __all__ = [
     "REGISTRIES",
     "Registry",
     "RegistryName",
+    "days_of",
     "registry_of",
     "sql_text",
     "where_clause",
@@ -98,6 +105,34 @@ REGISTRIES: dict[RegistryName, Registry] = {
 }
 
 
+# The date fields of the four registries, in lower case. Text given for them in a
+# filter is read as a day, a period or a time.
+_DATE_FIELDS = frozenset(
+    {
+        "dataregisto",
+        "dataaberturapublico",
+        "datatitulovalabert",
+        "datadespachosuperior",
+    }
+)
+
+# A day in numbers with its year last. pandas takes the month first where it can:
+# 05/06/2024, 5 June as days are written in Portugal, would be 6 May.
+_YEAR_LAST = re.compile(r"(\d{1,2})[-/. ]+(\d{1,2})[-/. ]+\d")
+
+# Text that pandas takes for one day though it is none: a quarter written first
+# (3Q2024) or with a T for "trimestre" (2024-T2, read as February), an unfinished
+# date (2024-) and two days (2024-06-15/2024-06-20).
+_NOT_A_DAY = re.compile(
+    r"\d?[QT]\d?\W?\d{4}|\d{4}\W?\d?T\d?$|\d{4}\W+$|"
+    r"\d{4}\D\d{1,2}\D\d{1,2}(?![\dTZ]|$|\s+\d{1,2}:)",
+    re.IGNORECASE,
+)
+
+# A time of day in the text of a date: 2024-06-15 18:30, 20240615T1830.
+_CLOCK = re.compile(r":|\dT\d", re.IGNORECASE)
+
+
 def registry_of(value: str) -> Registry:
     """Check a ``registry`` argument.
 
@@ -119,41 +154,172 @@ def registry_of(value: str) -> Registry:
     raise ValueError(msg)
 
 
+def days_of(value: object) -> tuple[dt.date, dt.date]:
+    """Read the first and the last day of a day or a period.
+
+    Args:
+        value: The text (``2024``, ``2024-Q2``, ``2024-06``, ``2024-06-15``); a
+            time of day is dropped.
+
+    Returns:
+        The two days, the same for a day.
+
+    Raises:
+        ValueError: If the text is not one day or period, or is a day that can
+            be read in two ways (``05/06/2024``; ``30/06/2024`` cannot).
+    """
+    text = str(value).strip()
+    parts = _YEAR_LAST.match(text)
+    numbers = {int(n) for n in parts.groups()} if parts else {0}
+    # Two different numbers up to 12 can each be the month.
+    clear = len(numbers) == 1 or max(numbers) > 12  # ruff: ignore[magic-value-comparison] - months
+    if clear and not _NOT_A_DAY.match(text):
+        # period_end gives the day after a year, quarter or month, but a day as it
+        # is. Only the days are compared: "today" gives two instants.
+        first, after = period_start(text).date(), period_end(text).date()
+        # A year that is not in the text is a guess (24-06-15, 12:30).
+        if f"{first.year:04d}" in text or text.lower() in {"now", "today"}:
+            return first, first if after == first else after - dt.timedelta(days=1)
+    msg = (
+        f"Cannot read {text!r} as one day or period in one way only: write a day "
+        "year first, as 2024-06-15, and a quarter as 2024-Q2."
+    )
+    raise ValueError(msg)
+
+
+def _plain(value: object) -> object:
+    """Turn a NumPy number, truth value or date into Python's own.
+
+    Args:
+        value: Any value.
+
+    Returns:
+        ``4`` for ``np.int64(4)``, a ``date`` or ``datetime`` for a
+        ``np.datetime64``; any other value unchanged.
+    """
+    kind = getattr(getattr(value, "dtype", None), "kind", None)
+    scalar = cast("Any", value)
+    if kind == "M":
+        # By its unit, item() is a date, a time or a bare number of nanoseconds.
+        item = scalar.item()
+        return item if isinstance(item, dt.date) else pd.Timestamp(scalar)
+    return scalar.item() if kind in {"b", "i", "u", "f"} else value
+
+
 def sql_text(value: object) -> str:
     """Write a value as an SQL literal for a ``where`` clause.
 
     Args:
-        value: Text (quoted, inner quotes doubled), a number, a ``bool``
-            (as 1 or 0) or a ``date`` (as ``DATE 'YYYY-MM-DD'``).
+        value: Text (quoted, inner quotes doubled), a number (``4.0`` is written
+            ``4``), a ``bool`` (as 1 or 0) or a ``date`` (as ``DATE
+            'YYYY-MM-DD'``), of Python, NumPy or pandas.
 
     Returns:
         The literal.
 
     Raises:
-        ValueError: For ``None`` or another type.
+        ValueError: For a missing or infinite value, or another type.
     """
-    if isinstance(value, bool):
-        return "1" if value else "0"
-    if isinstance(value, (int, float)):
-        return repr(value)
-    if isinstance(value, dt.date):
-        day = value.date() if isinstance(value, dt.datetime) else value
+    plain = _plain(value)
+    if isinstance(plain, bool):
+        return "1" if plain else "0"
+    if isinstance(plain, int):
+        return repr(plain)
+    if isinstance(plain, float) and math.isfinite(plain):
+        # A column of whole numbers with a missing one among them holds decimals.
+        return repr(int(plain) if plain.is_integer() else plain)
+    if plain is not pd.NaT and isinstance(plain, dt.date):
+        day = plain.date() if isinstance(plain, dt.datetime) else plain
         return f"DATE '{day.isoformat()}'"
-    if isinstance(value, str):
-        return "'" + value.replace("'", "''") + "'"
+    if isinstance(plain, str):
+        return "'" + plain.replace("'", "''") + "'"
     msg = f"Cannot use {value!r} in a filter: give text, a number or a date."
     raise ValueError(msg)
+
+
+def _listed(value: object) -> list[object] | None:
+    """Read a filter's value as a list, if it is one.
+
+    Args:
+        value: One value or several.
+
+    Returns:
+        The values; ``None`` for a single value, and for a dict or a table,
+        whose keys or column names would be taken for values.
+    """
+    if isinstance(value, Mapping) or getattr(value, "ndim", 1) != 1:
+        return None
+    if not pd.api.types.is_list_like(value):
+        return None
+    return list(cast("Any", value))
+
+
+def _whole_days(value: object, *, dated: bool) -> tuple[dt.date, dt.date] | None:
+    """Return the first and last day of a filter's value that means whole days.
+
+    Args:
+        value: One value.
+        dated: Whether the field holds dates.
+
+    Returns:
+        The two days of a ``date``, or of the text of a day or period (or a year
+        as a number) given for a date field; ``None`` for anything else, such as
+        a time.
+    """
+    if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
+        return value, value
+    # A bare number is no date: a year or a day in digits is read, others refused.
+    if dated and isinstance(value, str | int | float) and not _CLOCK.search(str(value)):
+        return days_of(value)
+    return None
+
+
+def _literal(value: object, *, dated: bool) -> str:
+    """Write a filter's value as an SQL literal, a time to the second.
+
+    Args:
+        value: One value.
+        dated: Whether the field holds dates.
+
+    Returns:
+        ``TIMESTAMP 'YYYY-MM-DD hh:mm:ss'`` for a ``datetime``, or for the text
+        of one given for a date field; else see :func:`sql_text`.
+
+    Raises:
+        ValueError: For a time with a time zone or a fraction of a second,
+            which no record has.
+    """
+    if dated and isinstance(value, str):
+        days_of(value)  # refuses a day that can be read in two ways
+        value = pd.Timestamp(value.strip())
+    if value is pd.NaT or not isinstance(value, dt.datetime):
+        return sql_text(value)
+    moment = pd.Timestamp(value)
+    if moment.tz is not None or moment != moment.floor("s"):
+        msg = (
+            f"Cannot use {value!r} in a filter: the registries give Lisbon clock "
+            "time, to the second and without a time zone."
+        )
+        raise ValueError(msg)
+    if moment == moment.normalize():
+        return sql_text(moment)  # DATE 'YYYY-MM-DD' is midnight
+    return f"TIMESTAMP '{moment:%Y-%m-%d %H:%M:%S}'"
 
 
 def _condition(field: str, value: object) -> str:
     """Write one filter as a condition.
 
+    A day is written as a range, since registrations have a time of day: ``field
+    = DATE '2024-06-15'`` would find those of midnight only.
+
     Args:
         field: The field name.
-        value: One value, or a list, tuple or set of values.
+        value: One value, or a list, tuple, set, column (``Series``), array or
+            other iterable of values.
 
     Returns:
-        ``field = v`` or ``field IN (v1, v2)``.
+        ``field = v``, ``field IN (v1, v2)`` or, for a day, ``(field >= d AND
+        field < d2)``; several of these are joined with ``OR``.
 
     Raises:
         ValueError: For a field name that is not a plain name, or an empty
@@ -162,16 +328,28 @@ def _condition(field: str, value: object) -> str:
     if not field.isidentifier():
         msg = f"Filter keys must be field names, got {field!r}."
         raise ValueError(msg)
-    if isinstance(value, (list, tuple, set, frozenset)):
-        values = list(value)
-        if not values:
-            msg = f"Give at least one value for {field}."
-            raise ValueError(msg)
-        if len(values) > 1:
-            listed = ", ".join(sql_text(v) for v in values)
-            return f"{field} IN ({listed})"
-        value = values[0]
-    return f"{field} = {sql_text(value)}"
+    given = _listed(value)
+    if given is not None and not given:
+        msg = f"Give at least one value for {field}."
+        raise ValueError(msg)
+    dated = field.lower() in _DATE_FIELDS
+    literals: list[str] = []
+    ranges: list[str] = []
+    for item in map(_plain, [value] if given is None else given):
+        days = _whole_days(item, dated=dated)
+        if days is None:
+            literals.append(_literal(item, dated=dated))
+            continue
+        first, after = sql_text(days[0]), sql_text(days[1] + dt.timedelta(days=1))
+        ranges.append(f"({field} >= {first} AND {field} < {after})")
+    # A column can hold the same value many times.
+    conditions = list(dict.fromkeys(ranges))
+    if literals := list(dict.fromkeys(literals)):
+        equal = (
+            f"= {literals[0]}" if len(literals) == 1 else f"IN ({', '.join(literals)})"
+        )
+        conditions.insert(0, f"{field} {equal}")
+    return conditions[0] if len(conditions) == 1 else f"({' OR '.join(conditions)})"
 
 
 def where_clause(
@@ -186,7 +364,9 @@ def where_clause(
 
     Args:
         filters: Field to a value or a list of values (``{"Concelho":
-            ["Lisboa", "Porto"]}``); text is compared without regard to case.
+            ["Lisboa", "Porto"]}``), which may be a column or an array; text
+            is compared without regard to case or accents. A ``date`` means
+            that whole day, a ``datetime`` that moment.
         date_field: The field ``start`` and ``end`` apply to.
         start: The first day kept.
         end: The last day kept.

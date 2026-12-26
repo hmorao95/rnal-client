@@ -18,13 +18,12 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack, overload, over
 import pandas as pd
 from wrapkit.client import BaseClient
 from wrapkit.frames import as_polars as to_polars
-from wrapkit.frames import period_end, period_start
 from wrapkit.http import RateLimit, RetryPolicy
 from wrapkit.io import write_frame
 from wrapkit.log import package_logger
 
 from rnal.exceptions import BlockedError, QueryError, RnalError, RnalHTTPError
-from rnal.registries import registry_of, where_clause
+from rnal.registries import days_of, registry_of, where_clause
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -66,8 +65,20 @@ _DATES = frozenset({"esriFieldTypeDate", "esriFieldTypeDateOnly"})
 # Fields of the layer that are not data: the map geometry.
 _SKIPPED = frozenset({"esriFieldTypeGeometry"})
 
-# The published position: "37,0657 ; -7,8270" (decimal commas).
+# The record number of every layer: unique, and the order of the pages.
+_ID = "OBJECTID"
+
+# The published position: "40,1234 ; -8,1234" (decimal commas).
 _LATLONG = "LatLong"
+
+# A position without the semicolon: "40,1234-8,1234", "40,1234, -8,1234". The
+# minus sign of the longitude tells where it starts. Text with a semicolon never
+# matches.
+_NO_SEMICOLON = re.compile(r"\s*(\d+[.,]\d+)[\s,]*(-\d+[.,]\d+)\s*")
+
+# Longer addresses than this were not tried on the server; one of 3,134 characters
+# (300 registration numbers in a filter) was answered.
+_LONG_ADDRESS = 4_000
 
 # The most pages read in one call: far more than any registry needs.
 _MAX_PAGES = 1_000
@@ -84,15 +95,16 @@ def _start_day(value: dt.date | str | None) -> dt.date | None:
         The first day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_start
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    return period_start(value).date()
+    return days_of(value)[0]
 
 
 def _end_day(value: dt.date | str | None) -> dt.date | None:
@@ -105,20 +117,16 @@ def _end_day(value: dt.date | str | None) -> dt.date | None:
         The last day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_end
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    stop = period_end(value)
-    # period_end gives the instant after a year, quarter or month, but returns a
-    # day (or a day with a time) as it is: that day is itself the last one kept.
-    if stop == period_start(value):
-        return stop.date()
-    return (stop - pd.Timedelta(days=1)).date()
+    return days_of(value)[1]
 
 
 def _names(value: str | Sequence[str] | None) -> list[str] | None:
@@ -142,21 +150,44 @@ def _position(text: object) -> tuple[float | None, float | None]:
     """Read a published position.
 
     Args:
-        text: ``"37,0657410006129 ; -7,82703800016578"`` (latitude, then
-            longitude, decimal commas), or anything else.
+        text: ``"40,1234 ; -8,1234"`` (latitude, then longitude, decimal
+            commas), the same without the semicolon, or anything else.
 
     Returns:
         Latitude and longitude, or ``(None, None)`` if they cannot be read.
     """
-    if not isinstance(text, str) or ";" not in text:
+    if not isinstance(text, str):
         return None, None
-    lat, _, lon = text.partition(";")
+    joined = _NO_SEMICOLON.fullmatch(text)
+    lat, lon = joined.groups() if joined else text.partition(";")[::2]
     try:
         return float(lat.strip().replace(",", ".")), float(
             lon.strip().replace(",", ".")
         )
     except ValueError:
         return None, None
+
+
+def _typed_column(column: pd.Series[Any], kind: object) -> pd.Series[Any]:
+    """Type one column by its field's ArcGIS type.
+
+    Args:
+        column: The values as sent.
+        kind: The type (``esriFieldTypeDate``...); text if unknown.
+
+    Returns:
+        Whole numbers as ``Int64``, decimals as ``float64``, dates as datetimes,
+        anything else as it is, text trimmed.
+    """
+    if kind in _INTEGERS:
+        return pd.to_numeric(column, errors="coerce").astype("Int64")
+    if kind in _DECIMALS:
+        return pd.to_numeric(column, errors="coerce").astype("float64")
+    if kind in _DATES:
+        # Missing values stay out: pandas 2.2 fails on them in some runs.
+        millis = pd.to_numeric(column, errors="coerce").dropna()
+        return pd.to_datetime(millis, unit="ms").reindex(column.index)
+    return column.map(lambda v: v.strip() if isinstance(v, str) else v).astype(object)
 
 
 def _typed(
@@ -170,26 +201,16 @@ def _typed(
 
     Returns:
         One row per record, the fields in the server's order: whole numbers
-        as ``Int64``, decimals as ``float64``, dates as datetimes (UTC, no
-        time zone), text trimmed. A ``LatLong`` field adds ``latitude`` and
-        ``longitude`` columns.
+        as ``Int64``, decimals as ``float64``, dates as datetimes (Lisbon
+        clock time, no time zone), text trimmed. A ``LatLong`` field adds
+        ``latitude`` and ``longitude`` columns.
     """
     kept = [f for f in fields if f.get("type") not in _SKIPPED]
     names = [str(f["name"]) for f in kept]
     frame = pd.DataFrame.from_records(rows, columns=names)
     for spec in kept:
-        name, kind = str(spec["name"]), spec.get("type")
-        column = frame[name]
-        if kind in _INTEGERS:
-            frame[name] = pd.to_numeric(column, errors="coerce").astype("Int64")
-        elif kind in _DECIMALS:
-            frame[name] = pd.to_numeric(column, errors="coerce").astype("float64")
-        elif kind in _DATES:
-            millis = pd.to_numeric(column, errors="coerce")
-            frame[name] = pd.to_datetime(millis, unit="ms")
-        else:
-            frame[name] = column.map(lambda v: v.strip() if isinstance(v, str) else v)
-            frame[name] = frame[name].astype(object)
+        name = str(spec["name"])
+        frame[name] = _typed_column(frame[name], spec.get("type"))
     if _LATLONG in frame.columns:
         pairs = [_position(v) for v in frame[_LATLONG]]
         frame["latitude"] = pd.Series([p[0] for p in pairs], dtype="float64")
@@ -239,8 +260,12 @@ class RnalClient(BaseClient):
     requests with a favourable opinion. See their fields with
     :meth:`fields`.
 
+    ``al`` and ``et`` hold what is registered now. Units that have left are in
+    no count, so units counted by registration year are those still there.
+
     The client keeps to :data:`RATE_LIMIT`, one request a second. Answers
-    can be cached on disk (off by default) for six hours.
+    can be cached on disk (off by default) for six hours; errors and records
+    of more than one page are not.
 
     Example:
         >>> from rnal import RnalClient
@@ -300,6 +325,11 @@ class RnalClient(BaseClient):
                 f"{resp.status_code}), not data: a block or an outage. Wait "
                 "and retry later."
             )
+            if len(resp.url) > _LONG_ADDRESS:
+                msg += (
+                    f" Or the address is too long ({len(resp.url)} characters): "
+                    "give a long list of filter values in parts."
+                )
             raise BlockedError(msg)
         if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - the first error status
             # "<" is excluded inside a tag, so a run of them takes linear time.
@@ -307,13 +337,41 @@ class RnalClient(BaseClient):
             text = " ".join(html.unescape(plain).split())
             raise RnalHTTPError(resp.status_code, resp.url.split("?", 1)[0], text[:200])
 
-    def _get(self, path: str, params: dict[str, str], label: str) -> dict[str, Any]:
+    @override
+    def _cacheable(self, resp: requests.Response) -> bool:
+        """Keep only whole answers in the disk cache.
+
+        ArcGIS sends its errors with HTTP 200, so they pass :meth:`_check`. The
+        first page of a longer answer is asked for again with the others:
+        records leave the registry, and an old page would bring them back.
+        Grouped totals come in one answer, however many groups there are.
+
+        Args:
+            resp: The answer.
+
+        Returns:
+            Whether the answer is data and no other page follows it.
+        """
+        try:
+            data = json.loads(resp.content.decode("utf-8-sig"))
+        except ValueError:
+            return False
+        if not isinstance(data, dict) or "error" in data:
+            return False
+        full = len(data.get("features") or []) >= PAGE_SIZE
+        followed = full and "outStatistics=" not in resp.url
+        return not (followed or data.get("exceededTransferLimit"))
+
+    def _get(
+        self, path: str, params: dict[str, str], label: str, *, cache: bool = True
+    ) -> dict[str, Any]:
         """Send a GET through the throttle, the retries and the cache.
 
         Args:
             path: The path below :data:`ROOT`.
             params: The query parameters (``f=json`` is added).
             label: The request's name, for logs and messages.
+            cache: Whether to use the disk cache, if the client has one.
 
         Returns:
             The decoded JSON object.
@@ -323,7 +381,7 @@ class RnalClient(BaseClient):
             RnalError: If the answer is not a JSON object.
         """
         resp = self._send(
-            "GET", path, params={**params, "f": "json"}, label=label, cache=True
+            "GET", path, params={**params, "f": "json"}, label=label, cache=cache
         )
         try:
             data = json.loads(resp.content.decode("utf-8-sig"))
@@ -473,16 +531,21 @@ class RnalClient(BaseClient):
         """Fetch a registry's records, as a typed frame.
 
         Records are asked for in pages of :data:`PAGE_SIZE`, in the order of
-        ``OBJECTID``.
+        ``OBJECTID``. Records of more than one page are never cached.
 
         Args:
             filters: Field to a value or a list of values, compared on the
-                server without regard to case: ``{"Concelho": "Lisboa"}``,
-                ``{"Modalidade": ["Moradia", "Apartamento"]}``. Field names
-                are those of :meth:`fields`; coded fields take the code.
+                server without regard to case or accents: ``{"Concelho":
+                "Lisboa"}``, ``{"Modalidade": ["Moradia", "Apartamento"]}``.
+                The list may be a column of a frame or an array. Field names
+                are those of :meth:`fields`; coded fields take the code. For
+                a date field, a ``date`` (or ``"2024-06-15"``) means that
+                whole day, and a ``datetime`` or ``Timestamp`` that moment,
+                in Lisbon clock time and to the second.
             registry: ``al`` (default), ``et``, ``projects`` or ``pip``.
             start: The first day kept (``2024``, ``2024-Q2``, ``2024-06``,
-                ``2024-06-15`` or a ``date``), on the registration date
+                ``2024-06-15`` or a ``date``; ``01/11/2026``, which can be
+                read in two ways, is refused), on the registration date
                 (``DataRegisto``, AL), the opening date
                 (``DataTituloValAbert``, ET) or the date of the decision
                 (``DataDespachoSuperior``, projects and prior requests).
@@ -496,41 +559,58 @@ class RnalClient(BaseClient):
 
         Returns:
             One row per record, the fields in the server's order: whole
-            numbers as ``Int64``, dates as datetimes (UTC, no time zone),
-            text trimmed. With ``LatLong``, also ``latitude`` and
+            numbers as ``Int64``, dates as datetimes (Lisbon clock time, no
+            time zone), text trimmed. With ``LatLong``, also ``latitude`` and
             ``longitude`` as floats.
 
         Raises:
-            ValueError: For a bad argument (a bound that cannot be read,
-                ``start`` after ``end``, a filter that is not a field name).
-            RnalError: If the server sends more pages than any registry
-                holds.
-        """  # ruff: ignore[extraneous-docstring-exception] - ValueError comes from the where builder
+            ValueError: For a bad argument (a bound that cannot be read or can
+                be read in two ways, ``start`` after ``end``, a filter that is
+                not a field name, an empty list of values or fields).
+            RnalError: If a page brings no new record though it says that more
+                follow, or the server sends more pages than any registry holds.
+        """
         reg = registry_of(registry)
         clause = _query_where(reg, filters, start, end, where)
-        out_fields = ",".join(_names(fields) or ["*"])
+        names = ["*"] if fields is None else _names(fields)
+        if not names:
+            msg = "Give at least one field, or leave fields out for all of them."
+            raise ValueError(msg)
+        # Each page starts after the last OBJECTID of the one before. Counting the
+        # records already read (resultOffset) would skip some when others have left
+        # the registry in between.
+        added = not {"*", _ID.lower()} & {n.lower() for n in names}
+        out_fields = ",".join([*names, _ID] if added else names)
         rows: list[dict[str, Any]] = []
         definitions: list[dict[str, Any]] = []
+        last: int | None = None
         for _page in range(_MAX_PAGES):
             data = self._get(
                 f"{reg.layer}/query",
                 {
-                    "where": clause,
+                    "where": clause if last is None else f"{clause} AND {_ID} > {last}",
                     "outFields": out_fields,
                     "returnGeometry": "false",
-                    "orderByFields": "OBJECTID",
-                    "resultOffset": str(len(rows)),
+                    "orderByFields": _ID,
+                    "resultOffset": "0",
                     "resultRecordCount": str(PAGE_SIZE),
                 },
                 f"{reg.name} records from {len(rows)}",
+                cache=last is None,
             )
             definitions = data.get("fields") or definitions
             batch = [f.get("attributes") or {} for f in data.get("features") or []]
             rows.extend(batch)
-            if not batch or (
-                len(batch) < PAGE_SIZE and not data.get("exceededTransferLimit")
-            ):
+            if len(batch) < PAGE_SIZE and not data.get("exceededTransferLimit"):
                 break
+            newest = batch[-1].get(_ID) if batch else None
+            if not isinstance(newest, int) or (last is not None and newest <= last):
+                msg = (
+                    f"{_SOURCE} kept sending pages without a new record; stopped after "
+                    f"{len(rows)}, as others could be missing. Try again later."
+                )
+                raise RnalError(msg)
+            last = newest
         else:
             msg = f"{_SOURCE} kept sending pages after {_MAX_PAGES}; stopped."
             raise RnalError(msg)
@@ -538,6 +618,8 @@ class RnalClient(BaseClient):
             definitions = [
                 f for f in self._layer(reg).get("fields") or [] if out_fields == "*"
             ]
+        if added:
+            definitions = [d for d in definitions if d.get("name") != _ID]
         frame = _typed(rows, definitions)
         return to_polars(frame, self.distribution) if as_polars else frame
 
@@ -617,10 +699,12 @@ class RnalClient(BaseClient):
 
         Returns:
             One row per group, sorted by the group fields: the group fields,
-            ``records`` (the count) and the summed capacity: ``NrUtentes``
-            (guests, AL), ``NrUnidAloj`` and ``NrCamasFixas`` (units and
-            beds, ET), or ``NovasUnidAloj`` and ``NovasCamas`` (new units
-            and beds, projects and prior requests), all ``Int64``.
+            typed as in :meth:`records`, ``records`` (the count) and the
+            summed capacity: ``NrUtentes`` (guests, AL), ``NrUnidAloj`` and
+            ``NrCamasFixas`` (units and beds, ET), or ``NovasUnidAloj`` and
+            ``NovasCamas`` (new units and beds, projects and prior requests),
+            all ``Int64``. A capacity field that is also a group field is not
+            summed. Groups that differ only in outer spaces are one group.
 
         Raises:
             ValueError: If no field is given to group by.
@@ -631,6 +715,10 @@ class RnalClient(BaseClient):
             raise ValueError(msg)
         reg = registry_of(registry)
         clause = _query_where(reg, filters, start, end, where)
+        # The server refuses a sum named as a group field; such a sum is only the
+        # group's value times its records.
+        grouped = {name.lower() for name in groups}
+        capacity = [f for f in reg.capacity_fields if f.lower() not in grouped]
         statistics = [
             {
                 "statisticType": "count",
@@ -639,7 +727,7 @@ class RnalClient(BaseClient):
             }
         ] + [
             {"statisticType": "sum", "onStatisticField": f, "outStatisticFieldName": f}
-            for f in reg.capacity_fields
+            for f in capacity
         ]
         data = self._get(
             f"{reg.layer}/query",
@@ -653,12 +741,18 @@ class RnalClient(BaseClient):
             f"{reg.name} counts by {','.join(groups)}",
         )
         rows = [f.get("attributes") or {} for f in data.get("features") or []]
-        columns = [*groups, "records", *reg.capacity_fields]
-        frame = pd.DataFrame.from_records(rows, columns=columns)
-        for name in columns[len(groups) :]:
-            frame[name] = pd.to_numeric(frame[name], errors="coerce").astype("Int64")
-        for name in groups:
-            frame[name] = frame[name].astype(object)
+        kinds = {f.get("name"): f.get("type") for f in data.get("fields") or []}
+        kinds |= dict.fromkeys(["records", *capacity], "esriFieldTypeInteger")
+        frame = pd.DataFrame.from_records(rows, columns=[*groups, "records", *capacity])
+        for name in frame.columns:
+            frame[name] = _typed_column(frame[name], kinds.get(name))
+        if frame.duplicated(groups).any():
+            # Groups that differed only in outer spaces. Adding up is right for the
+            # count and the sums, the only statistics asked for. groupby has its own
+            # type for text.
+            types = frame.dtypes.to_dict()
+            frame = frame.groupby(groups, dropna=False, as_index=False).sum(min_count=1)
+            frame = frame.astype(types)
         return frame.sort_values(groups, kind="stable", ignore_index=True)
 
     # ------------------------------------------------------------------ #

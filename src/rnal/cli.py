@@ -46,6 +46,7 @@ from rnal.exceptions import RnalError
 from rnal.registries import registry_of
 
 if TYPE_CHECKING:
+    import pandas as pd
     from wrapkit.cache import CacheDir
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
@@ -77,7 +78,7 @@ def _filters(value: Any) -> dict[str, object] | None:
         Field to a value or a list of values, or ``None``.
 
     Raises:
-        ValueError: For a part without ``=``.
+        ValueError: For a part without ``=``, or a field given twice.
     """
     if value is None:
         return None
@@ -91,9 +92,29 @@ def _filters(value: Any) -> dict[str, object] | None:
         if not sep or not field.strip():
             msg = f"--filters must look like field=a|b;other=c, got {part!r}."
             raise ValueError(msg)
+        name = field.strip()
+        # A field name in any case is the same field in SQL.
+        if name.lower() in {k.lower() for k in found}:
+            msg = (
+                f"--filters gives {name} twice: write all its values together, as "
+                f"{name}=a|b."
+            )
+            raise ValueError(msg)
         items = [v.strip() for v in values.split("|")]
-        found[field.strip()] = items if len(items) > 1 else items[0]
+        found[name] = items if len(items) > 1 else items[0]
     return found or None
+
+
+def _csv(frame: pd.DataFrame) -> str:
+    """Write a frame as CSV text for stdout.
+
+    Args:
+        frame: The frame.
+
+    Returns:
+        The text without its last line break, since Fire prints one.
+    """
+    return frame.to_csv(index=False, lineterminator="\n").removesuffix("\n")
 
 
 def _numbers(value: object) -> object:
@@ -199,7 +220,7 @@ class RnalCLI:
         """
         with self._client() as client:
             frame = client.fields(self._registry)
-        return frame.to_csv(index=False, lineterminator="\n")
+        return _csv(frame)
 
     def count(
         self,
@@ -257,7 +278,7 @@ class RnalCLI:
                 end=as_text(end),
                 where=as_text(where),
             )
-        return frame.to_csv(index=False, lineterminator="\n")
+        return _csv(frame)
 
     def records(
         self,
@@ -288,7 +309,7 @@ class RnalCLI:
                 where=as_text(where),
                 fields=as_text(fields),
             )
-        return frame.to_csv(index=False, lineterminator="\n")
+        return _csv(frame)
 
     def to_file(
         self,
