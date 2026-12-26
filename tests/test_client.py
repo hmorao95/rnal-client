@@ -102,8 +102,26 @@ def test_helpers():
     assert _names(["NUTSII"]) == ["NUTSII"]
     assert _position("40,5 ; -8,25") == (40.5, -8.25)
     assert _position("40.5;-8.25") == (40.5, -8.25)
+    assert _position("38 ; -9") == (38.0, -9.0)
     assert _position("north ; west") == (None, None)
     assert _position(None) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("text", "position"),
+    [
+        ("40,5-8,25", (40.5, -8.25)),
+        ("40,5, -8,25", (40.5, -8.25)),
+        (" 40.5 -8.25 ", (40.5, -8.25)),
+        ("40,5, 8,25", (None, None)),
+        ("40,5", (None, None)),
+        ("40,5 ; -8,25 ; 3,5", (None, None)),
+        ("", (None, None)),
+    ],
+)
+def test_position_without_semicolon(text, position):
+    """A longitude with its minus sign is read without the semicolon too."""
+    assert _position(text) == position
 
 
 def test_rate_limit():

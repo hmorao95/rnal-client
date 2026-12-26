@@ -71,6 +71,11 @@ _ID = "OBJECTID"
 # The published position: "37,0657 ; -7,8270" (decimal commas).
 _LATLONG = "LatLong"
 
+# A position without the semicolon: "40,1234-8,1234", "40,1234, -8,1234". The
+# minus sign of the longitude tells where it starts. Text with a semicolon never
+# matches.
+_NO_SEMICOLON = re.compile(r"\s*(\d+[.,]\d+)[\s,]*(-\d+[.,]\d+)\s*")
+
 # The most pages read in one call: far more than any registry needs.
 _MAX_PAGES = 1_000
 
@@ -142,14 +147,16 @@ def _position(text: object) -> tuple[float | None, float | None]:
 
     Args:
         text: ``"37,0657410006129 ; -7,82703800016578"`` (latitude, then
-            longitude, decimal commas), or anything else.
+            longitude, decimal commas), the same without the semicolon, or
+            anything else.
 
     Returns:
         Latitude and longitude, or ``(None, None)`` if they cannot be read.
     """
-    if not isinstance(text, str) or ";" not in text:
+    if not isinstance(text, str):
         return None, None
-    lat, _, lon = text.partition(";")
+    joined = _NO_SEMICOLON.fullmatch(text)
+    lat, lon = joined.groups() if joined else text.partition(";")[::2]
     try:
         return float(lat.strip().replace(",", ".")), float(
             lon.strip().replace(",", ".")
