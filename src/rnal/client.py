@@ -558,8 +558,8 @@ class RnalClient(BaseClient):
             ValueError: For a bad argument (a bound that cannot be read or can
                 be read in two ways, ``start`` after ``end``, a filter that is
                 not a field name, an empty list of values or fields).
-            RnalError: If a page brings no new record though more were due, or
-                the server sends more pages than any registry holds.
+            RnalError: If a page brings no new record though it says that more
+                follow, or the server sends more pages than any registry holds.
         """
         reg = registry_of(registry)
         clause = _query_where(reg, filters, start, end, where)
@@ -575,7 +575,6 @@ class RnalClient(BaseClient):
         rows: list[dict[str, Any]] = []
         definitions: list[dict[str, Any]] = []
         last: int | None = None
-        more = False
         for _page in range(_MAX_PAGES):
             data = self._get(
                 f"{reg.layer}/query",
@@ -593,8 +592,7 @@ class RnalClient(BaseClient):
             definitions = data.get("fields") or definitions
             batch = [f.get("attributes") or {} for f in data.get("features") or []]
             rows.extend(batch)
-            due, more = more, bool(data.get("exceededTransferLimit"))
-            if len(batch) < PAGE_SIZE and not more and (batch or not due):
+            if len(batch) < PAGE_SIZE and not data.get("exceededTransferLimit"):
                 break
             newest = batch[-1].get(_ID) if batch else None
             if not isinstance(newest, int) or (last is not None and newest <= last):

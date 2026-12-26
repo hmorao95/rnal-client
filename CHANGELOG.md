@@ -52,8 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   between two pages: during a download, or, with a cache, between an interrupted
   one and its repetition within six hours. As many units that had left were then
   still in the table, so its length looked right. Each page now starts after the
-  last `OBJECTID` of the page before. A page without a new record, though more
-  were due, is now an `RnalError`; it could end the table early. Fetch again files
+  last `OBJECTID` of the page before. A page without a new record that says more
+  follow is now an `RnalError`; it could end the table early. Fetch again files
   of more than 10,000 records that were made with a cache after an interrupted
   run; nothing in the file shows it.
 - With a cache, an error that the server sends with HTTP 200, or an answer cut

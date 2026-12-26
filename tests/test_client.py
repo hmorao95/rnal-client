@@ -259,24 +259,23 @@ def test_records_server_limit_below_page(client, monkeypatch):
     """A short page flagged as exceeding the limit is not the last one."""
     monkeypatch.setattr(client_module, "PAGE_SIZE", 3)
     add_query(query_answer([al_record(1)], exceeded=True))
-    add_query(query_answer([al_record(2)]))
-    assert len(client.records()) == 2
+    add_query(query_answer([]))
+    assert len(client.records()) == 1
     assert len(sent()) == 2
 
 
 @pytest.mark.parametrize(
     "pages",
     [
-        [([1, 2], True), ([], False)],
         [([1, 2], True), ([], True)],
         [([], True)],
         [([1, 2], True), ([1, 2], True)],
     ],
-    ids=["empty", "empty and marked", "first empty", "repeated"],
+    ids=["empty", "first empty", "repeated"],
 )
 @responses.activate
 def test_records_page_without_a_new_record(client, monkeypatch, pages):
-    """A page without a new record, though more were due, is not the end."""
+    """A page without a new record that says more follow is not the end."""
     monkeypatch.setattr(client_module, "PAGE_SIZE", 2)
     for ids, exceeded in pages:
         add_query(query_answer([al_record(n) for n in ids], exceeded=exceeded))
